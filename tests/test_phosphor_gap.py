@@ -39,6 +39,9 @@ class _Ctl:
         self.engine.cfg = _Cfg(interval_s)
         self.verdict = None
 
+    def segment_labels(self, snap):
+        return {}
+
 
 def _snap(now):
     samples = [Sample(now - 25 + i * 5, True, 12.0) for i in range(6)]

@@ -19,6 +19,26 @@ SEGMENT_NAMES = {
     SEG_INTERNET: "INTERNET",
 }
 
+def hop_pause_key(ttl: int, ip: Optional[str]) -> str:
+    return f"ip:{ip}" if ip else f"ttl:{ttl}"
+
+
+DISH_LABEL_MAX = 20
+KNOWN_OWNER_NAMES = {14593: "STARLINK"}     # ASN -> short display name where the registry name reads poorly
+
+
+def owner_short_name(asn: Optional[int], asn_name: str = "") -> str:
+    """A short ribbon label for a network owner: 'COMCAST-7922, US' -> 'COMCAST'. Empty when nothing usable."""
+    if asn in KNOWN_OWNER_NAMES:
+        return KNOWN_OWNER_NAMES[asn]
+    name = (asn_name or "").rsplit(",", 1)[0].strip()      # Team Cymru appends ", <country>"
+    head = name.replace("_", "-").split()[0] if name.split() else ""
+    head = head.split("-")[0] if "-" in head else head
+    if not head or head.isdigit():
+        return ""
+    return head.upper()[:DISH_LABEL_MAX]
+
+
 # Plain-English noun phrases used in verdict text.
 SEGMENT_PHRASES = {
     SEG_PC: "this PC",
@@ -115,6 +135,7 @@ class HopView:
     hostname: Optional[str] = None
     asn: Optional[int] = None
     note: str = ""
+    paused: bool = False              # the user stopped pinging this hop (never the target)
 
     def stats(self, window: Optional[int] = None) -> HopStats:
         s = self.samples if window is None else self.samples[-window:]
@@ -123,6 +144,11 @@ class HopView:
     @property
     def key(self) -> str:
         return f"ttl:{self.ttl}"
+
+    @property
+    def pause_key(self) -> str:
+        """Settings key that pauses this hop: its address when known (stable across re-mapping), else its TTL."""
+        return hop_pause_key(self.ttl, self.ip)
 
 
 @dataclass
@@ -138,6 +164,11 @@ class PathSnapshot:
     mapped: bool = False                      # True once traceroute mapping found beyond-gateway hops
     side_probes: Dict[str, HopView] = field(default_factory=dict)  # e.g. "dish-lan"
     started_ts: float = 0.0
+    segment_labels: Dict[str, str] = field(default_factory=dict)  # display names that replace SEGMENT_NAMES
+
+    def segment_name(self, seg: str) -> str:
+        """Ribbon / menu name for a segment: the user's or ASN-derived label when set, else the built-in one."""
+        return self.segment_labels.get(seg) or SEGMENT_NAMES.get(seg, seg)
 
     def probed_hops(self) -> List[HopView]:
         return [h for h in self.hops if h.ttl >= 1]

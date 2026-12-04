@@ -9,7 +9,7 @@ from typing import Callable, Optional
 from core.rc.db import Database
 from core.rc.ipclass import lookup_allowed
 from core.rc.ipinfo import IpReport, IpResearch
-from core.rc.model import PathSnapshot, Verdict
+from core.rc.model import SEG_DISH, PathSnapshot, Verdict, owner_short_name
 from core.rc.outages import OutageStore, OutageTracker, build_report
 from core.rc.probe import ProbeConfig, ProbeEngine, Prober
 from core.rc.settings import SettingsStore
@@ -37,7 +37,8 @@ class RcController:
             kwargs["route_fn"] = route_fn
         self.engine = ProbeEngine(prober, cfg, clock=clock,
                                   overrides_fn=lambda: self.settings.value.label_overrides,
-                                  asn_fn=self._asn, on_snapshot=self._on_snapshot, **kwargs)
+                                  asn_fn=self._asn, paused_fn=lambda: self.settings.value.paused_hops,
+                                  on_snapshot=self._on_snapshot, **kwargs)
         self.verdicts = VerdictEngine()
         self.store = OutageStore(db)
         self.tracker = OutageTracker(self.store, on_change=on_outages_changed)
@@ -47,6 +48,7 @@ class RcController:
         self._lock = threading.Lock()
         self._ident_tried = set()
         self._ident_busy = False
+        self._owner_names = {}              # asn -> short owner name, for the dish ribbon label
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -63,6 +65,7 @@ class RcController:
 
     # ------------------------------------------------------------------ pipeline
     def process(self, snap: PathSnapshot) -> Verdict:
+        snap.segment_labels = self.segment_labels(snap)
         verdict = self.verdicts.evaluate(snap)
         with self._lock:
             self.snapshot, self.verdict = snap, verdict
@@ -81,6 +84,21 @@ class RcController:
         if not (s.lookups_allowed and s.auto_identify_hops):
             return None
         return self.research.cached_asn(ip)
+
+    def segment_labels(self, snap: PathSnapshot) -> dict:
+        """Display names for segments: the user's dish label, else the owner of the first identified dish-side hop
+        (falling back to the first identified hop past the gateway), else nothing (the built-in DISH)."""
+        own = self.settings.value.dish_label.strip()
+        if own:
+            return {SEG_DISH: own.upper()}
+        hops = [h for h in snap.hops if h.ttl >= 1 and h.ip and h.asn]
+        hop = next((h for h in hops if h.segment == SEG_DISH), None) or next(iter(hops), None)
+        if hop is None:
+            return {}
+        if hop.asn not in self._owner_names:
+            self._owner_names[hop.asn] = owner_short_name(hop.asn, self.research.cached_asn_name(hop.ip))
+        name = self._owner_names[hop.asn]
+        return {SEG_DISH: name} if name else {}
 
     def _auto_identify(self, snap: PathSnapshot) -> None:
         """Resolve the owner (ASN) of public hops in the background so Starlink hops can be labeled.
