@@ -17,11 +17,12 @@ import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Deque, Dict, List, Optional, Protocol
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Protocol
 
 from core.rc.ipclass import STARLINK_DISH_IP
 from core.rc.labeler import label_path
-from core.rc.model import (SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEG_PC, HopView, PathSnapshot, Sample)
+from core.rc.model import (SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEG_PC, HopView, PathSnapshot, Sample,
+                           hop_pause_key)
 from core.rc.netinfo import RouteInfo, get_route
 
 
@@ -71,6 +72,7 @@ class ProbeEngine:
         route_fn: Callable[[str], RouteInfo] = get_route,
         overrides_fn: Callable[[], Dict[str, str]] = lambda: {},
         asn_fn: Callable[[str], Optional[int]] = lambda ip: None,
+        paused_fn: Callable[[], Iterable[str]] = lambda: (),
         on_snapshot: Optional[Callable[[PathSnapshot], None]] = None,
     ):
         self.prober = prober
@@ -79,6 +81,7 @@ class ProbeEngine:
         self.route_fn = route_fn
         self.overrides_fn = overrides_fn
         self.asn_fn = asn_fn
+        self.paused_fn = paused_fn
         self.on_snapshot = on_snapshot
 
         self._lock = threading.RLock()
@@ -276,9 +279,14 @@ class ProbeEngine:
         return _Track(ttl, mode, probe_ip, self.cfg.history, is_target)
 
     # ------------------------------------------------------------------ probing
+    def _is_paused(self, t: _Track, paused) -> bool:
+        """The user paused this hop. The target is always probed: the verdict cannot work without it."""
+        return not t.is_target and bool(paused) and hop_pause_key(t.ttl, t.best_ip()) in paused
+
     def _probe_all(self, now: float) -> None:
+        paused = set(self.paused_fn())
         with self._lock:
-            tracks = list(self._tracks.values()) + list(self._side.values())
+            tracks = [t for t in self._tracks.values() if not self._is_paused(t, paused)] + list(self._side.values())
         if not tracks:
             return
 
@@ -307,6 +315,7 @@ class ProbeEngine:
 
     # ------------------------------------------------------------------ snapshot
     def snapshot(self) -> PathSnapshot:
+        paused = set(self.paused_fn())
         with self._lock:
             route = self._route
             hops: List[HopView] = [HopView(
@@ -319,7 +328,7 @@ class ProbeEngine:
                 hv = HopView(
                     ttl=ttl, ip=ip, segment=SEG_INTERNET, is_target=t.is_target,
                     samples=list(t.samples), ever_ok=t.ever_ok, total_sent=t.total_sent,
-                    seen_ips=[i for i, _ in t.seen.most_common(4)],
+                    seen_ips=[i for i, _ in t.seen.most_common(4)], paused=self._is_paused(t, paused),
                 )
                 hops.append(hv)
             side = {}

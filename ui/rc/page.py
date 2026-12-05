@@ -66,7 +66,7 @@ class DetailPanel(QWidget):
             return
         recent = [s for s in hop.samples if s.ts >= snap.ts - 300]
         st = compute_stats(recent)
-        seg = SEGMENT_NAMES.get(hop.segment, hop.segment)
+        seg = snap.segment_name(hop.segment)
         self.title.setText(f"HOP {hop.ttl}   {hop.ip or 'NO ADDRESS'}   {seg}   LAST 5 MIN")
         col = theme.SEG_COLORS.get(hop.segment, theme.OK)
 
@@ -91,6 +91,10 @@ class DetailPanel(QWidget):
         series.append((col, [(s.ts, s.rtt_ms if s.ok else None) for s in recent], False))
         self.graph.set_series(series, snap.ts, interval_s=interval_s)
         notes = []
+        if hop.paused:
+            notes.append("Paused: this hop is not being pinged. Double-click it to resume.")
+        elif not hop.is_target:
+            notes.append("Double-click the hop to stop pinging it.")
         if hop.hostname:
             notes.append(f"Reverse DNS: {hop.hostname}")
         if tgt is not None and tgt.ttl != hop.ttl and tgt.ttl >= 1:
@@ -127,6 +131,7 @@ class PathPage(QWidget):
         self.verdict.open_settings.connect(self.open_settings)
         self.path.hop_selected.connect(self._on_hop_selected)
         self.path.hop_context.connect(self._hop_menu)
+        self.path.hop_toggle_paused.connect(self.toggle_paused)
 
     def update_data(self, snap: PathSnapshot, verdict: Verdict) -> None:
         self._snap = snap
@@ -138,6 +143,7 @@ class PathPage(QWidget):
     def redraw(self) -> None:
         """Paint the last snapshot again. Used when the probe interval changes, so the traces join at the new spacing without waiting for the next probe."""
         if self._snap is not None and self.ctl.verdict is not None:
+            self._snap.segment_labels = self.ctl.segment_labels(self._snap)    # a renamed segment shows at once
             self.update_data(self._snap, self.ctl.verdict)
 
     def _on_hop_selected(self, ttl: int) -> None:
@@ -163,13 +169,24 @@ class PathPage(QWidget):
         if hop.ttl >= 1:
             sub = m.addMenu("Label this hop as")
             for seg in (SEG_GATEWAY, SEG_DISH, SEG_INTERNET):
-                act = sub.addAction(SEGMENT_NAMES[seg].title())
+                act = sub.addAction(self._snap.segment_name(seg).title())
                 act.setCheckable(True)
                 act.setChecked(hop.segment == seg)
                 act.triggered.connect(lambda _=False, s=seg: self._set_label(hop, s))
+            if not hop.is_target:
+                m.addAction("Resume pinging this hop" if hop.paused else "Pause pinging this hop").triggered.connect(
+                    lambda: self.toggle_paused(hop.ttl))
             if hop.label_source == "override":
                 m.addAction("Clear my label").triggered.connect(lambda: self._set_label(hop, None))
         m.exec(pos)
+
+    def toggle_paused(self, ttl: int) -> None:
+        """Stop or resume pinging one hop. Saved, so a router that never answers stays quiet across restarts."""
+        hop = self._snap.hop_by_ttl(ttl) if self._snap is not None else None
+        if hop is None or hop.ttl < 1 or hop.is_target:
+            return
+        hop.paused = self.settings.toggle_paused(hop.pause_key)
+        self.redraw()                       # show it at once; the engine skips it from its next round
 
     def _set_label(self, hop, seg) -> None:
         key = f"ip:{hop.ip}" if hop.ip else f"ttl:{hop.ttl}"

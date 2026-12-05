@@ -7,7 +7,7 @@ import ipaddress
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout)
 
-from core.rc.model import SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEGMENT_NAMES
+from core.rc.model import DISH_LABEL_MAX, SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEGMENT_NAMES
 from core.rc.settings import GRAPH_POINTS, PING_INTERVAL_MS, PING_TIMEOUT_MS
 from ui.rc import theme
 
@@ -34,6 +34,12 @@ class SettingsDialog(QDialog):
         form.addRow("Probe interval", self.interval)
         self.dish = QLineEdit(s.dish_lan_ip)
         form.addRow("Dish address on the LAN", self.dish)
+        self.dish_label = QLineEdit(s.dish_label)
+        self.dish_label.setMaxLength(DISH_LABEL_MAX)
+        self.dish_label.setPlaceholderText("Automatic: hop owner (e.g. STARLINK), else DISH")
+        self.dish_label.setToolTip("Name shown over the dish / provider segment of the path. "
+                                   "Leave blank to name it after the network that owns those hops.")
+        form.addRow("Dish segment name", self.dish_label)
         self.notify = QCheckBox("Show a notification when an outage starts or ends")
         self.notify.setChecked(s.notifications)
         form.addRow("", self.notify)
@@ -90,8 +96,10 @@ class SettingsDialog(QDialog):
         if not ov:
             self.overrides.addItem("(none set)", None)
             return
+        own = self.store.value.dish_label.strip()
         for k, seg in sorted(ov.items()):
-            self.overrides.addItem(f"{k.split(':', 1)[1]}  ->  {SEGMENT_NAMES.get(seg, seg).title()}", k)
+            name = own.upper() if seg == SEG_DISH and own else SEGMENT_NAMES.get(seg, seg)
+            self.overrides.addItem(f"{k.split(':', 1)[1]}  ->  {name.title()}", k)
 
     def _remove_override(self) -> None:
         k = self.overrides.currentData()
@@ -114,6 +122,7 @@ class SettingsDialog(QDialog):
             return
         s = self.store.value
         s.target, s.interval_s, s.dish_lan_ip = target, float(self.interval.value()), dish
+        s.dish_label = self.dish_label.text().strip()
         s.notifications = self.notify.isChecked()
         s.lookups_allowed = self.lookups.isChecked()
         if s.lookups_allowed:

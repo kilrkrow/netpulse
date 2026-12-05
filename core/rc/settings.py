@@ -6,9 +6,9 @@ import json
 import os
 import threading
 from dataclasses import asdict, dataclass, field
-from typing import Dict
+from typing import Dict, List
 
-from core.rc.model import SEGMENTS
+from core.rc.model import DISH_LABEL_MAX, SEGMENTS
 
 
 # Monitor tab ping defaults (were the Interval / Timeout / Graph bar): (min, max, default)
@@ -27,6 +27,8 @@ class RcSettings:
     auto_identify_hops: bool = True     # use the ASN of public hops to recognize Starlink (needs lookups_allowed)
     notifications: bool = True
     dish_lan_ip: str = "192.168.100.1"
+    paused_hops: List[str] = field(default_factory=list)   # "ip:1.2.3.4" / "ttl:3": hops not pinged
+    dish_label: str = ""                # ribbon name for the dish segment; empty = from the hop owner (ASN), else DISH
     ping_interval_ms: int = PING_INTERVAL_MS[2]     # Monitor tab: defaults for new ping sessions
     ping_timeout_ms: int = PING_TIMEOUT_MS[2]
     graph_points: int = GRAPH_POINTS[2]
@@ -55,6 +57,8 @@ class SettingsStore:
                 v = getattr(s, name)
                 if isinstance(v, bool) or not lo <= v <= hi:       # a hand-edited file never feeds the engine garbage
                     setattr(s, name, dflt)
+            s.dish_label = s.dish_label.strip()[:DISH_LABEL_MAX]
+            s.paused_hops = sorted({k for k in s.paused_hops if isinstance(k, str) and k.startswith(("ip:", "ttl:"))})
             s.label_overrides = {k: v for k, v in s.label_overrides.items() if v in SEGMENTS}
             self.value = s
 
@@ -64,6 +68,16 @@ class SettingsStore:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(asdict(self.value), f, indent=2)
             os.replace(tmp, self.path)
+
+    def toggle_paused(self, key: str) -> bool:
+        """Pause or resume pinging one hop. Returns True when the hop is now paused."""
+        with self._lock:
+            hops = set(self.value.paused_hops)
+            paused = key not in hops
+            (hops.add if paused else hops.discard)(key)
+            self.value.paused_hops = sorted(hops)
+            self.save()
+            return paused
 
     def set_override(self, key: str, segment: str) -> None:
         with self._lock:

@@ -204,6 +204,13 @@ class IpResearch:
         d = self._cache_get(ip, "cymru", allow_expired=True)
         return int(d["asn"]) if d and d.get("asn") else None
 
+    def cached_asn_name(self, ip: str) -> str:
+        """AS name from the local cache only (e.g. 'SPACEX-STARLINK, US'). Never touches the network."""
+        if not lookup_allowed(ip):
+            return ""
+        d = self._cache_get(ip, "cymru", allow_expired=True)
+        return str(d.get("asn_name", "")) if d else ""
+
     def clear_cache(self) -> None:
         with self.db.lock:
             self.db.conn.execute("DELETE FROM ip_cache")

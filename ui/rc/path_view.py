@@ -43,7 +43,14 @@ class CellModel:
         return h.segment
 
     @property
+    def pausable(self) -> bool:
+        """A probed router hop the user may stop pinging (never this PC or the target)."""
+        return self.hop.ttl >= 1 and not self.hop.is_target
+
+    @property
     def color(self) -> str:
+        if self.hop.paused:
+            return theme.DIMMER
         if self.state == STATE_DOWN:
             return theme.FAIL
         if self.state == STATE_LOSSY or self.slow:
@@ -56,6 +63,8 @@ class CellModel:
 
     @property
     def badge(self) -> str:
+        if self.hop.paused:
+            return "PAUSED"
         if self.state == STATE_OK and self.slow:
             return "SLOW"
         return STATE_TEXT.get(self.state, "")
@@ -76,6 +85,7 @@ def build_models(snap: PathSnapshot, cfg: Optional[VerdictConfig] = None) -> Lis
 
 class HopCell(QWidget):
     clicked = Signal(int)
+    double_clicked = Signal(int)
     context = Signal(int, object)
 
     def __init__(self, parent=None):
@@ -112,6 +122,10 @@ class HopCell(QWidget):
         elif e.button() == Qt.MouseButton.RightButton:
             self.context.emit(self.model.hop.ttl, e.globalPosition().toPoint())
 
+    def mouseDoubleClickEvent(self, e):
+        if self.model is not None and e.button() == Qt.MouseButton.LeftButton and self.model.pausable:
+            self.double_clicked.emit(self.model.hop.ttl)
+
     def paintEvent(self, _e):
         m = self.model
         p = QPainter(self)
@@ -119,7 +133,7 @@ class HopCell(QWidget):
         if m is None:
             return
         hop = m.hop
-        seg_color = theme.SEG_COLORS.get(m.seg, theme.DIMMER)
+        seg_color = theme.DIMMER if hop.paused else theme.SEG_COLORS.get(m.seg, theme.DIMMER)
         down = m.state == STATE_DOWN
         bg = QColor("#150a0d") if down else QColor(theme.PANEL)
         p.fillRect(self.rect(), bg)
@@ -167,7 +181,9 @@ class HopCell(QWidget):
                        "Probes start here. Nothing is installed or logged in to.")
             return
         # live latency readout (about 16 pt)
-        if m.last_rtt is not None and m.state != STATE_DOWN:
+        if hop.paused:
+            txt, rcol = "PAUSED", theme.DIMMER
+        elif m.last_rtt is not None and m.state != STATE_DOWN:
             txt = f"{m.last_rtt:.0f} ms" if m.last_rtt >= 10 else f"{m.last_rtt:.1f} ms"
             rcol = m.color
         elif m.state == STATE_DOWN:
@@ -180,7 +196,7 @@ class HopCell(QWidget):
         p.setPen(QColor(rcol))
         p.drawText(QRectF(pad, 42, w - 2 * pad, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
         # latency meter
-        frac = None if (m.last_rtt is None or m.state == STATE_DOWN) else log_fraction(m.last_rtt)
+        frac = None if (m.last_rtt is None or m.state == STATE_DOWN or hop.paused) else log_fraction(m.last_rtt)
         paint_vfd(p, pad, 74, w - 2 * pad, 9, frac, rcol if frac is not None else theme.DIMMER)
         # loss readout and meter
         p.setFont(theme.mono(8))
@@ -202,8 +218,15 @@ class HopCell(QWidget):
         avg = f"{m.avg_rtt:.0f}" if m.avg_rtt is not None else "--"
         p.drawText(QRectF(pad, 122, w - 2 * pad, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"AVG {avg} ms   JIT {jit}")
+        # bottom line: a quiet hint on the selected hop, else the window the figures cover
+        if self.selected and m.pausable:
+            p.setFont(theme.mono(7.5))
+            p.setPen(QColor(theme.DIMMER))
+            hint = "double-click to resume" if hop.paused else "double-click to pause"
+        else:
+            hint = "not pinged" if hop.paused else "last 60 s"
         p.drawText(QRectF(pad, 136, w - 2 * pad, 12), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   "last 60 s")
+                   ascii_elide(hint, QFontMetrics(p.font()), w - 2 * pad))
 
 
 class _Strip(QWidget):
@@ -218,6 +241,7 @@ class _Strip(QWidget):
 
 class PathView(QScrollArea):
     hop_selected = Signal(int)
+    hop_toggle_paused = Signal(int)
     hop_context = Signal(int, object)
 
     def __init__(self, parent=None):
@@ -232,6 +256,7 @@ class PathView(QScrollArea):
         self._cells: List[HopCell] = []
         self._models: List[CellModel] = []
         self._verdict: Optional[Verdict] = None
+        self._snap: Optional[PathSnapshot] = None
         self._selected_ttl: Optional[int] = None
         self._cw = 140
         self._now = 0.0
@@ -239,11 +264,13 @@ class PathView(QScrollArea):
     # ------------------------------------------------------------------ data
     def update_data(self, snap: PathSnapshot, verdict: Verdict, interval_s: float = 1.0) -> None:
         self._models = build_models(snap)
+        self._snap = snap
         self._verdict = verdict
         self._now = snap.ts
         while len(self._cells) < len(self._models):
             c = HopCell(self._strip)
             c.clicked.connect(self._on_clicked)
+            c.double_clicked.connect(self.hop_toggle_paused)
             c.context.connect(self.hop_context)
             c.show()
             self._cells.append(c)
@@ -290,6 +317,9 @@ class PathView(QScrollArea):
     def _cell_x(self, i: int) -> int:
         return 1 + i * (self._cw + GAP)
 
+    def _seg_name(self, seg: str) -> str:
+        return self._snap.segment_name(seg) if self._snap is not None else SEGMENT_NAMES.get(seg, "UNMAPPED")
+
     # ------------------------------------------------------------------ painting (ribbon, links, fault mark)
     def paint_strip(self, w: QWidget) -> None:
         p = QPainter(w)
@@ -318,7 +348,7 @@ class PathView(QScrollArea):
             p.drawLine(QPointF(x1 + 0.5, 0), QPointF(x1 + 0.5, RIBBON_H - 1))
             p.drawLine(QPointF(x2 - 0.5, 0), QPointF(x2 - 0.5, RIBBON_H - 1))
             p.setFont(theme.mono(9, True))
-            p.drawText(QRectF(x1, 0, x2 - x1, RIBBON_H), Qt.AlignmentFlag.AlignCenter, SEGMENT_NAMES.get(seg, "UNMAPPED"))
+            p.drawText(QRectF(x1, 0, x2 - x1, RIBBON_H), Qt.AlignmentFlag.AlignCenter, self._seg_name(seg))
             i = j + 1
         # links between cells, colored by the later hop's state; broken (dashed) when it is down
         yl = RIBBON_H + 10 + 31

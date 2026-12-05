@@ -106,6 +106,8 @@ def drop_outage_runs(samples: List, down_n: int) -> List:
 
 
 def assess_hop(h: HopView, cfg: VerdictConfig) -> HopAssessment:
+    if h.paused and not h.is_target:          # not probed on purpose: carries no information, like a silent router
+        return HopAssessment(h, STATE_SILENT, compute_stats([]))
     samples = h.samples
     win = drop_outage_runs(samples, cfg.down_n)[-cfg.window:]
     st = compute_stats(win)
@@ -238,7 +240,9 @@ class PathProbeProvider:
             nm = hop_name(a)
             data = {"state": a.state, "loss_pct": round(st.loss_pct, 1), "sent": st.sent,
                     "rtt_ms": st.last_rtt, "median_ms": a.recent_median_ms, "baseline_ms": a.baseline_ms}
-            if a.state == STATE_MEASURING:
+            if a.hop.paused:
+                text, status = f"{nm}: not pinged (paused by you; double-click it in the path to resume).", STATUS_INFO
+            elif a.state == STATE_MEASURING:
                 text, status = f"{nm}: only {a.hop.total_sent} probes so far.", STATUS_INFO
             elif a.state == STATE_SILENT:
                 text, status = f"{nm}: never answers probes (many routers ignore them). No information from it.", STATUS_INFO
