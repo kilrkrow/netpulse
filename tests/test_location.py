@@ -266,7 +266,7 @@ def test_private_addresses_are_never_sent(tmp_path):
     http = FakeHttp(body=IO_FULL)
     svc = LocationService(store(tmp_path, lookups_allowed=True, location_source="ip2location_io"),
                           factory=lambda s, sec: Ip2LocationIoProvider("", http))
-    geo, why = svc.lookup("192.168.1.10")
+    geo, why = svc.lookup("127.0.0.1")
     assert geo is None and why and http.calls == []
 
 
