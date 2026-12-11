@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+                               QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from core.location import (CUSTOM_FIELD_LABELS, CUSTOM_FIELDS, LITE_SIGNUP_URL, SECRET_CUSTOM, SECRET_IO_KEY,
@@ -124,13 +124,14 @@ class SettingsDialog(QDialog):
         edit.setPlaceholderText("Saved in the OS secure store. Type to replace." if saved else empty_hint)
         return edit
 
-    @staticmethod
-    def _sub_form(parent: QWidget) -> QFormLayout:
+    def _sub_form(self, parent: QWidget) -> QFormLayout:
         f = QFormLayout(parent)
         f.setContentsMargins(0, 0, 0, 0)
+        f.setVerticalSpacing(self._row_gap)         # nested rows keep the dialog's row pitch
         return f
 
     def _build_location(self, form: QFormLayout, s) -> None:
+        self._row_gap = 6                           # the 29 px rows of this dialog sit 35 px apart
         form.addRow(self._section("LOCATION (DOSSIER)"))
         self.loc_source = QComboBox()
         for sid, label in SOURCES:
@@ -142,7 +143,8 @@ class SettingsDialog(QDialog):
 
         nest = QWidget()
         nest.setObjectName("locationNest")
-        nest.setStyleSheet("QWidget#locationNest, QWidget#locationPanel { background: transparent; }")
+        nest.setStyleSheet("QWidget#locationNest, QWidget#locationPanel, QWidget#locationPanel QLabel "
+                           "{ background: transparent; }")
         nv = QVBoxLayout(nest)
         nv.setContentsMargins(16, 0, 0, 0)          # dependent fields sit indented under the dropdown
         nv.setSpacing(6)
@@ -191,20 +193,41 @@ class SettingsDialog(QDialog):
         self.custom_url_err = self._hint("", theme.FAIL)
         cf.addRow(self.custom_url_err)
         self.custom_header = QLineEdit(s.location_custom_header)
-        self.custom_header.setPlaceholderText("Optional, e.g. X-Api-Key")
-        cf.addRow("Header name", self.custom_header)
-        self.custom_secret = self._secret_edit(SECRET_CUSTOM, "Optional. Sent as the header, or as {key} in the URL")
-        cf.addRow("Key / value", self.custom_secret)
+        self.custom_header.setPlaceholderText("Header name (optional)")
+        self.custom_secret = self._secret_edit(SECRET_CUSTOM, "Key or header value (optional)")
+        self.custom_secret.setToolTip("Sent as the header value when a header name is set, and used for {key} "
+                                      "in the URL. Kept in the OS secure store.")
+        pair = QWidget()
+        pair.setObjectName("locationPanel")
+        ph = QHBoxLayout(pair)
+        ph.setContentsMargins(0, 0, 0, 0)
+        ph.setSpacing(6)
+        ph.addWidget(self.custom_header, 1)
+        ph.addWidget(self.custom_secret, 1)
+        cf.addRow("Header / key", pair)
         self.custom_forget = QCheckBox("Forget the saved key")
         self.custom_forget.setVisible(self.secrets.has(SECRET_CUSTOM))
         cf.addRow("", self.custom_forget)
         self.custom_map = {}
-        for k in CUSTOM_FIELDS:
+        grid_w = QWidget()
+        grid_w.setObjectName("locationPanel")
+        grid = QGridLayout(grid_w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(self._row_gap)
+        order = ("country", "region", "city", "as_name", "lat", "lon")     # two per row
+        for i, k in enumerate(order):
             e = QLineEdit(s.location_custom_map.get(k, ""))
-            e.setPlaceholderText(f"JSON path, e.g. data.{k}")
+            e.setPlaceholderText(f"e.g. data.{k}")
             self.custom_map[k] = e
-            cf.addRow(f"{CUSTOM_FIELD_LABELS[k]} path", e)
+            r, c = divmod(i, 2)
+            lbl = QLabel(CUSTOM_FIELD_LABELS[k])
+            grid.addWidget(lbl, r, c * 2)
+            grid.addWidget(e, r, c * 2 + 1)
             e.textChanged.connect(self._update_custom_errors)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        cf.addRow("JSON paths", grid_w)
         self.custom_err = self._hint("", theme.FAIL)
         cf.addRow(self.custom_err)
         self.custom_url.textChanged.connect(self._update_custom_errors)
@@ -246,6 +269,8 @@ class SettingsDialog(QDialog):
         self.custom_url_err.setVisible(bool(url_err))
         self.custom_err.setText(other)
         self.custom_err.setVisible(bool(other))
+        if self.isVisible():
+            self._fit()
 
     def _update_location(self) -> None:
         sid = self.loc_source.currentData()
@@ -261,7 +286,14 @@ class SettingsDialog(QDialog):
         self._update_lite_warning()
         self._update_custom_errors()
         if self.isVisible():                        # re-fit once shown; before that the first show sizes it
-            self.adjustSize()
+            self._fit()
+
+    def _fit(self) -> None:
+        """Resize to the content (adjustSize caps at 2/3 of the screen and would squeeze the rows)."""
+        hint = self.sizeHint()
+        scr = self.screen().availableGeometry() if self.screen() else None
+        h = min(hint.height(), scr.height() - 40) if scr else hint.height()
+        self.resize(max(self.width(), hint.width()), h)
 
     def _save_secret(self, name: str, edit: QLineEdit, forget: QCheckBox, err_label: QLabel) -> bool:
         value = edit.text().strip()
