@@ -8,6 +8,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List
 
+from core.location import CUSTOM_FIELDS, SOURCE_IDS, SOURCE_OFF
 from core.rc.model import DISH_LABEL_MAX, SEGMENTS
 
 
@@ -32,6 +33,12 @@ class RcSettings:
     ping_interval_ms: int = PING_INTERVAL_MS[2]     # Monitor tab: defaults for new ping sessions
     ping_timeout_ms: int = PING_TIMEOUT_MS[2]
     graph_points: int = GRAPH_POINTS[2]
+    location_source: str = SOURCE_OFF   # Dossier location source (core/location.py); Off until the user picks one
+    location_lite_db: str = ""          # IP2Location LITE DB5 BIN chosen by the user (never bundled)
+    location_lite_asn_db: str = ""      # optional IP2Location ASN LITE BIN
+    location_custom_url: str = ""       # https:// only, with an {ip} placeholder
+    location_custom_header: str = ""    # optional header name; its value lives in the OS secure store
+    location_custom_map: Dict[str, str] = field(default_factory=dict)   # GeoInfo field -> dotted JSON path
 
 
 class SettingsStore:
@@ -60,6 +67,10 @@ class SettingsStore:
             s.dish_label = s.dish_label.strip()[:DISH_LABEL_MAX]
             s.paused_hops = sorted({k for k in s.paused_hops if isinstance(k, str) and k.startswith(("ip:", "ttl:"))})
             s.label_overrides = {k: v for k, v in s.label_overrides.items() if v in SEGMENTS}
+            if s.location_source not in SOURCE_IDS:
+                s.location_source = SOURCE_OFF
+            s.location_custom_map = {k: v for k, v in s.location_custom_map.items()
+                                     if k in CUSTOM_FIELDS and isinstance(v, str)}
             self.value = s
 
     def save(self) -> None:

@@ -1,4 +1,6 @@
-"""Domain dossier: DNS, GeoIP, WHOIS lookups in background threads."""
+"""Domain dossier: DNS, location, WHOIS lookups in background threads.
+
+The location comes from core.location (the source picked in Settings, behind the lookups consent)."""
 
 import itertools
 import socket
@@ -7,6 +9,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QObject, Signal
+
+from core.location import UNAVAILABLE, GeoInfo  # noqa: F401  (GeoInfo is part of this module's API)
 
 try:
     import dns.exception
@@ -23,34 +27,12 @@ try:
 except ImportError:
     WHOIS_AVAILABLE = False
 
-try:
-    import requests
-
-    REQUESTS_AVAILABLE = True
-except ImportError:
-    REQUESTS_AVAILABLE = False
-
 
 @dataclass
 class DnsRecord:
     rtype: str
     ttl: int
     value: str
-
-
-@dataclass
-class GeoInfo:
-    ip: str
-    country: str = ""
-    country_code: str = ""
-    region: str = ""
-    city: str = ""
-    isp: str = ""
-    org: str = ""
-    asn: str = ""
-    lat: float = 0.0
-    lon: float = 0.0
-    timezone: str = ""
 
 
 @dataclass
@@ -132,40 +114,6 @@ def _get_dns_records(target: str) -> tuple[List[DnsRecord], dict]:
     return records, errors
 
 
-def _get_geoip(ip: str) -> tuple[Optional[GeoInfo], Optional[str]]:
-    if not REQUESTS_AVAILABLE:
-        return None, "requests not installed"
-    try:
-        response = requests.get(
-            f"http://ip-api.com/json/{ip}",
-            params={
-                "fields": "status,country,countryCode,regionName,city,isp,org,as,lat,lon,timezone"
-            },
-            timeout=10,
-        )
-        data = response.json()
-        if data.get("status") == "success":
-            return (
-                GeoInfo(
-                    ip=ip,
-                    country=data.get("country", ""),
-                    country_code=data.get("countryCode", ""),
-                    region=data.get("regionName", ""),
-                    city=data.get("city", ""),
-                    isp=data.get("isp", ""),
-                    org=data.get("org", ""),
-                    asn=data.get("as", ""),
-                    lat=data.get("lat", 0.0),
-                    lon=data.get("lon", 0.0),
-                    timezone=data.get("timezone", ""),
-                ),
-                None,
-            )
-        return None, data.get("message", "GeoIP lookup failed")
-    except Exception as exc:
-        return None, str(exc)
-
-
 def _get_whois(target: str) -> tuple[Optional[WhoisInfo], Optional[str]]:
     if not WHOIS_AVAILABLE:
         return None, "python-whois not installed"
@@ -206,10 +154,12 @@ class DossierEngine(QObject):
     geo_ready = Signal(int, str, object)
     whois_ready = Signal(int, str, object)
     error_occurred = Signal(int, str, str)
+    geo_unavailable = Signal(int, str, str)
     finished = Signal(int, object)
 
-    def __init__(self):
+    def __init__(self, location=None):
         super().__init__()
+        self._location = location          # core.location.LocationService, or None (no location lookups)
         self._request_ids = itertools.count(1)
 
     def lookup(self, target: str) -> int:
@@ -243,12 +193,16 @@ class DossierEngine(QObject):
         self.dns_records_ready.emit(request_id, target, records)
 
         if ip:
-            geo, geo_error = _get_geoip(ip)
+            if self._location is None:
+                geo, why = None, "no location source"
+            else:
+                geo, why = self._location.lookup(ip)
             if geo:
                 result.geo = geo
                 self.geo_ready.emit(request_id, target, geo)
-            elif geo_error:
-                self.error_occurred.emit(request_id, "geoip", geo_error)
+            else:
+                result.errors["location"] = f"{UNAVAILABLE}: {why}"
+                self.geo_unavailable.emit(request_id, target, f"{UNAVAILABLE}: {why}")
 
         whois_info, whois_error = _get_whois(target)
         if whois_info:
