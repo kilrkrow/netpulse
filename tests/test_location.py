@@ -383,3 +383,58 @@ def test_dialog_lite_stale_warning(tmp_path, qapp):
     os.utime(f, (old, old))
     _s, d = _dialog(tmp_path, location_source="ip2location_lite", location_lite_db=str(f))
     assert d.lite_warn.isVisibleTo(d) and "days old" in d.lite_warn.text()
+
+
+# ------------------------------------------------------------------ literal keys in the Custom URL (#23 review)
+def _save_custom(tmp_path, url):
+    from ui.rc.settings_dialog import SettingsDialog
+    s = store(tmp_path, lookups_allowed=True)
+    d = SettingsDialog(s, secrets=MemorySecretStore())
+    d.loc_source.setCurrentIndex(d.loc_source.findData("custom"))
+    d.custom_url.setText(url)
+    d.custom_map["city"].setText("city")
+    d._save()
+    saved = open(s.path, encoding="utf-8").read() if os.path.exists(s.path) else ""
+    return s, d, saved
+
+
+@pytest.mark.parametrize("url,secret", [
+    ("https://user:secretpw@example.com/?ip={ip}", "secretpw"),
+    ("https://tokenABC@example.com/?ip={ip}", "tokenABC"),
+    ("https://example.com/geo?ip={ip}&key=secret123", "secret123"),
+    ("https://example.com/geo?ip={ip}&api_key=secret456", "secret456"),
+    ("https://example.com/geo?token=secret789&ip={ip}", "secret789"),
+    ("https://example.com/geo?ip={ip}&Access_Token=secretABC", "secretABC"),
+    ("https://example.com/geo?ip={ip}&appid=secretDEF", "secretDEF"),
+])
+def test_custom_url_with_literal_key_is_rejected_and_never_saved(tmp_path, qapp, url, secret, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert validate_custom_url(url)
+    assert secret not in validate_custom_url(url)
+    http = FakeHttp(body=NESTED)
+    with pytest.raises(LocationUnavailable) as e:
+        CustomProvider(url, NESTED_MAP, http_get=http).lookup("203.0.113.9")
+    assert http.calls == [] and secret not in str(e.value)
+    _s, d, saved = _save_custom(tmp_path, url)
+    assert d.custom_url_err.isVisibleTo(d) and "Key / value" in d.custom_url_err.text()
+    assert secret not in d.custom_url_err.text()
+    assert secret not in saved and "example.com" not in saved
+    assert secret not in caplog.text
+    d.close()
+
+
+@pytest.mark.parametrize("url", [
+    "https://example.com/geo?ip={ip}&key={key}",
+    "https://example.com/geo?ip={ip}&api_key={key}",
+    "https://example.com/geo?ip={ip}&format=json",
+    "https://example.com/geo?ip={ip}&format=json&fields=country,city",
+    "https://example.com/geo?ip={ip}&key=",
+])
+def test_custom_url_with_placeholder_or_benign_params_passes(url):
+    assert validate_custom_url(url) == ""
+
+
+def test_custom_url_with_placeholder_key_is_saved(tmp_path, qapp):
+    s, d, saved = _save_custom(tmp_path, "https://example.com/geo?ip={ip}&key={key}&format=json")
+    assert json.loads(saved)["location_custom_url"] == "https://example.com/geo?ip={ip}&key={key}&format=json"
+    d.close()

@@ -18,7 +18,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, fields
 from typing import Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from core.rc.ipclass import skip_reason
 
@@ -315,7 +315,25 @@ def validate_custom_url(url: str) -> str:
         return "The URL cannot contain spaces."
     if "{ip}" not in u:
         return "The URL needs an {ip} placeholder."
+    secret = has_literal_secret(parts)
+    if secret:
+        return ("Do not put a key or password in the URL. Use the {key} placeholder, or leave it out and enter "
+                "the key in the Key / value field, which is kept in the OS secure store.")
     return ""
+
+
+SECRET_QUERY_NAMES = {"key", "api_key", "apikey", "token", "access_token", "auth", "secret", "appid"}
+
+
+def has_literal_secret(parts) -> bool:
+    """True when the URL carries userinfo, or a key-like query parameter with a literal (non-placeholder) value.
+    The value itself is never returned or reported."""
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return True
+    for name, value in parse_qsl(parts.query, keep_blank_values=True):
+        if name.strip().lower() in SECRET_QUERY_NAMES and value and "{key}" not in value and "{ip}" not in value:
+            return True
+    return False
 
 
 def validate_custom_mapping(mapping: Dict[str, str]) -> str:
