@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
 
 from core.alerts import AlertManager
 from core.dossier import DossierEngine
+from core.location import LocationService
+from core.secrets import KeyringSecretStore, MemorySecretStore
 from core.ping_engine import PingStats
 from core.traceroute import TracerouteEngine
 from ui.alerts_tab import AlertsTab
@@ -56,7 +58,10 @@ class MainWindow(QMainWindow):
 
         self._alert_mgr = AlertManager()
         self._tracer = TracerouteEngine()
-        self._dossier = DossierEngine()
+        # simulated runs never touch the real OS secure store
+        self._secrets = MemorySecretStore() if (self.rt and self.rt.is_sim) else KeyringSecretStore()
+        self._location = LocationService(self.rt.settings, self.rt.db, self._secrets) if self.rt else None
+        self._dossier = DossierEngine(self._location)
 
         self._quitting = False
         self._build_ui()
@@ -252,7 +257,7 @@ class MainWindow(QMainWindow):
         self._settings_dialog().exec()
 
     def _settings_dialog(self) -> SettingsDialog:
-        return SettingsDialog(self.rt.settings, on_applied=self._apply_settings, parent=self)
+        return SettingsDialog(self.rt.settings, on_applied=self._apply_settings, parent=self, secrets=self._secrets)
 
     def _apply_settings(self):
         self.rt.apply_settings()

@@ -1,4 +1,4 @@
-"""Domain Dossier tab: DNS records, GeoIP, WHOIS."""
+"""Domain Dossier tab: DNS records, location, WHOIS."""
 
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QColor
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.dossier import DossierEngine, GeoInfo, WhoisInfo
+from core.location import attribution_for, source_label
 from ui.dock import add_slot
 
 C_SURF = "#0a0e12"
@@ -27,6 +28,7 @@ C_TEXT = "#d5ecf2"
 C_MUTED = "#8aa2ad"
 C_BLUE = "#19e6ff"
 C_GREEN = "#4be07c"
+C_WARN = "#ffb43f"
 
 
 def _section(title: str) -> QLabel:
@@ -144,11 +146,22 @@ class DossierTab(QWidget):
         self._dns_table.setMaximumHeight(200)
         content_layout.addWidget(self._dns_table)
 
-        content_layout.addWidget(_section("GeoIP"))
+        content_layout.addWidget(_section("Location"))
         self._geo_grid = InfoGrid()
-        for key in ("Country", "Region", "City", "Timezone", "ISP", "Organisation", "ASN", "Coordinates"):
+        for key in ("Country", "Region", "City", "Time zone", "ISP", "AS", "Coordinates", "Source"):
             self._geo_grid.add_row(key)
         content_layout.addWidget(self._geo_grid)
+        self._geo_status = QLabel("")
+        self._geo_status.setStyleSheet(f"color: {C_WARN}; font-size: 9pt;")
+        self._geo_status.setWordWrap(True)
+        self._geo_status.setVisible(False)
+        content_layout.addWidget(self._geo_status)
+        self._geo_attr = QLabel("")
+        self._geo_attr.setStyleSheet(f"color: {C_MUTED}; font-size: 8pt;")
+        self._geo_attr.setOpenExternalLinks(True)
+        self._geo_attr.setWordWrap(True)
+        self._geo_attr.setVisible(False)
+        content_layout.addWidget(self._geo_attr)
 
         content_layout.addWidget(_section("WHOIS"))
         self._whois_grid = InfoGrid()
@@ -174,6 +187,7 @@ class DossierTab(QWidget):
         self._engine.reverse_dns_ready.connect(self._on_rdns)
         self._engine.dns_records_ready.connect(self._on_dns)
         self._engine.geo_ready.connect(self._on_geo)
+        self._engine.geo_unavailable.connect(self._on_geo_unavailable)
         self._engine.whois_ready.connect(self._on_whois)
         self._engine.error_occurred.connect(self._on_error)
         self._engine.finished.connect(self._on_finished)
@@ -214,6 +228,8 @@ class DossierTab(QWidget):
     def _clear_all(self):
         self._res_grid.clear_values()
         self._geo_grid.clear_values()
+        self._geo_status.setVisible(False)
+        self._geo_attr.setVisible(False)
         self._whois_grid.clear_values()
         self._dns_table.setRowCount(0)
 
@@ -272,14 +288,32 @@ class DossierTab(QWidget):
     def _on_geo(self, request_id: int, target: str, geo: GeoInfo):
         if not self._is_active_request(request_id, target):
             return
-        self._geo_grid.set_value("Country", f"{geo.country} ({geo.country_code})")
+        country = geo.country + (f" ({geo.country_code})" if geo.country_code else "")
+        self._geo_grid.set_value("Country", country)
         self._geo_grid.set_value("Region", geo.region)
         self._geo_grid.set_value("City", geo.city)
-        self._geo_grid.set_value("Timezone", geo.timezone)
+        tz = geo.timezone
+        if tz and geo.timezone_is_offset:
+            tz = f"UTC{tz} (offset)"
+        self._geo_grid.set_value("Time zone", tz)
         self._geo_grid.set_value("ISP", geo.isp)
-        self._geo_grid.set_value("Organisation", geo.org)
-        self._geo_grid.set_value("ASN", geo.asn)
-        self._geo_grid.set_value("Coordinates", f"{geo.lat:.4f}, {geo.lon:.4f}")
+        self._geo_grid.set_value("AS", " ".join(x for x in (geo.asn, geo.as_name) if x))
+        coords = f"{geo.lat:.4f}, {geo.lon:.4f}" if geo.lat is not None and geo.lon is not None else ""
+        self._geo_grid.set_value("Coordinates", coords)
+        self._geo_grid.set_value("Source", source_label(geo.source))
+        self._geo_status.setText(geo.note)
+        self._geo_status.setVisible(bool(geo.note))
+        attr = attribution_for(geo.source)
+        if attr:
+            self._geo_attr.setText(f'{attr[0]} <a href="{attr[1]}" style="color: {C_BLUE};">{attr[1]}</a>.')
+        self._geo_attr.setVisible(bool(attr))
+
+    @Slot(int, str, str)
+    def _on_geo_unavailable(self, request_id: int, target: str, message: str):
+        if not self._is_active_request(request_id, target):
+            return
+        self._geo_status.setText(message)
+        self._geo_status.setVisible(True)
 
     @Slot(int, str, object)
     def _on_whois(self, request_id: int, target: str, whois_info: WhoisInfo):

@@ -27,12 +27,14 @@ Right-click the tray icon for the current status, **Copy report**, **Start with 
 
 `%LOCALAPPDATA%\NetPulse\` holds `netpulse.db` (outage log and lookup cache) and `settings.json`. The older ping/dossier history stays in `%APPDATA%\NetPulse\history.json`. Nothing is written to the program folder.
 
+Dossier location comes from the **Location source** in Settings, and only while *Allow IP lookups* is on. It is **Off** by default. The choices are: IP2Location LITE (a local DB5 BIN file, plus an optional ASN LITE BIN, that you download yourself after signing up at https://www.ip2location.com/register?id=lite; nothing leaves the PC, and Settings warns when a file is more than 31 days old), IP2Location.io over HTTPS (keyless 1,000 lookups a day, or a free key for 50,000 a month), or a Custom HTTPS JSON service with dotted-path field mappings. Keys and header values are kept in the OS secure store (Windows Credential Manager), never in settings.json. Plain http:// sources are refused.
+
 ## Classic tools
 
 - **Monitor** - ICMP ping sessions with response times and packet loss, per-process connection watching
   (the ping Interval, Timeout and Graph length for new sessions are in **Settings**, the gear icon at the top right of every tab; next to it are the **Export CSV** and **Share screenshot** icons)
 - **Traceroute** - multi-hop path analysis to any host
-- **Dossier** - DNS, GeoIP and WHOIS for a domain or IP
+- **Dossier** - DNS, location and WHOIS for a domain or IP
 - **Alerts** - configurable latency, loss and jitter rules with tray notifications
 
 ## Run from source

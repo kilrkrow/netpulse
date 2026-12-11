@@ -1,11 +1,17 @@
-"""Settings for the root-cause view: target, probe interval, label overrides, lookups, notifications."""
+"""Settings for the root-cause view: target, probe interval, label overrides, lookups, location source, notifications."""
 
 from __future__ import annotations
 
 import ipaddress
 
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget)
+
+from core.location import (CUSTOM_FIELD_LABELS, CUSTOM_FIELDS, LITE_SIGNUP_URL, SECRET_CUSTOM, SECRET_IO_KEY,
+                           SOURCE_CUSTOM, SOURCE_IO, SOURCE_LITE, SOURCES, attribution_for, lite_file_warning,
+                           validate_custom_mapping, validate_custom_url, validate_header_name)
+from core.secrets import KeyringSecretStore, SecretStoreError
 
 from core.rc.model import DISH_LABEL_MAX, SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEGMENT_NAMES
 from core.rc.settings import GRAPH_POINTS, PING_INTERVAL_MS, PING_TIMEOUT_MS
@@ -13,9 +19,10 @@ from ui.rc import theme
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings_store, on_applied=None, parent=None):
+    def __init__(self, settings_store, on_applied=None, parent=None, secrets=None):
         super().__init__(parent)
         self.store = settings_store
+        self.secrets = secrets if secrets is not None else KeyringSecretStore()
         self.on_applied = on_applied
         self.setWindowTitle("NetPulse Settings")
         self.setMinimumWidth(480)
@@ -43,12 +50,14 @@ class SettingsDialog(QDialog):
         self.notify = QCheckBox("Show a notification when an outage starts or ends")
         self.notify.setChecked(s.notifications)
         form.addRow("", self.notify)
-        self.lookups = QCheckBox("Allow IP lookups (sends public addresses to Team Cymru, RDAP and DNS)")
+        self.lookups = QCheckBox("Allow IP lookups (sends public addresses to Team Cymru, RDAP, DNS "
+                                 "and the location source below)")
         self.lookups.setChecked(s.lookups_allowed)
         form.addRow("", self.lookups)
         self.autoid = QCheckBox("Identify hops by owner so the Starlink dish can be recognized")
         self.autoid.setChecked(s.auto_identify_hops)
         form.addRow("", self.autoid)
+        self._build_location(form, s)
         form.addRow(self._section("MONITOR TAB: NEW PING SESSIONS"))
         self.ping_interval = self._spin(PING_INTERVAL_MS, s.ping_interval_ms, " ms")
         form.addRow("Interval", self.ping_interval)
@@ -74,6 +83,199 @@ class SettingsDialog(QDialog):
         box.accepted.connect(self._save)
         box.rejected.connect(self.reject)
         lay.addWidget(box)
+
+    # ------------------------------------------------------------------ location source
+    @staticmethod
+    def _hint(text: str, color: str = theme.DIM) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setStyleSheet(f"color: {color};")
+        lbl.setWordWrap(True)
+        lbl.setOpenExternalLinks(True)
+        return lbl
+
+    @staticmethod
+    def _link(url: str, text: str = "") -> str:
+        return f'<a href="{url}" style="color: {theme.CYAN};">{text or url}</a>'
+
+    def _file_row(self, value: str, placeholder: str):
+        edit = QLineEdit(value)
+        edit.setPlaceholderText(placeholder)
+        btn = QPushButton("Browse...")
+        btn.setFixedHeight(29)
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        h.addWidget(edit, 1)
+        h.addWidget(btn)
+        btn.clicked.connect(lambda: self._browse(edit))
+        return row, edit
+
+    def _browse(self, edit: QLineEdit) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose an IP2Location BIN file", edit.text(),
+                                              "IP2Location BIN (*.BIN *.bin);;All files (*)")
+        if path:
+            edit.setText(path)
+
+    def _secret_edit(self, name: str, empty_hint: str) -> QLineEdit:
+        edit = QLineEdit()
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        saved = self.secrets.has(name)
+        edit.setPlaceholderText("Saved in the OS secure store. Type to replace." if saved else empty_hint)
+        return edit
+
+    @staticmethod
+    def _sub_form(parent: QWidget) -> QFormLayout:
+        f = QFormLayout(parent)
+        f.setContentsMargins(0, 0, 0, 0)
+        return f
+
+    def _build_location(self, form: QFormLayout, s) -> None:
+        form.addRow(self._section("LOCATION (DOSSIER)"))
+        self.loc_source = QComboBox()
+        for sid, label in SOURCES:
+            self.loc_source.addItem(label, sid)
+        i = self.loc_source.findData(s.location_source)
+        self.loc_source.setCurrentIndex(max(0, i))
+        self.loc_source.setFixedHeight(29)
+        form.addRow("Location source", self.loc_source)
+
+        nest = QWidget()
+        nest.setObjectName("locationNest")
+        nest.setStyleSheet("QWidget#locationNest, QWidget#locationPanel { background: transparent; }")
+        nv = QVBoxLayout(nest)
+        nv.setContentsMargins(16, 0, 0, 0)          # dependent fields sit indented under the dropdown
+        nv.setSpacing(6)
+        self.loc_consent_note = self._hint("Lookups are off, so no location source is used.", theme.WARN)
+        nv.addWidget(self.loc_consent_note)
+
+        # IP2Location LITE (local file)
+        self.lite_panel = QWidget()
+        self.lite_panel.setObjectName("locationPanel")
+        lf = self._sub_form(self.lite_panel)
+        row, self.lite_db = self._file_row(s.location_lite_db, "IP2LOCATION-LITE-DB5.BIN")
+        lf.addRow("DB5 BIN file", row)
+        row, self.lite_asn = self._file_row(s.location_lite_asn_db, "Optional: IP2LOCATION-LITE-ASN.BIN")
+        lf.addRow("ASN BIN file", row)
+        self.lite_warn = self._hint("", theme.WARN)
+        lf.addRow(self.lite_warn)
+        lf.addRow(self._hint("The free LITE files are never bundled with NetPulse. "
+                             f"Sign up at {self._link(LITE_SIGNUP_URL, 'ip2location.com')}, then download "
+                             "DB5 LITE (and optionally ASN LITE) in BIN format."))
+        self.lite_db.textChanged.connect(self._update_lite_warning)
+        self.lite_asn.textChanged.connect(self._update_lite_warning)
+        nv.addWidget(self.lite_panel)
+
+        # IP2Location.io (HTTPS)
+        self.io_panel = QWidget()
+        self.io_panel.setObjectName("locationPanel")
+        iof = self._sub_form(self.io_panel)
+        self.io_key = self._secret_edit(SECRET_IO_KEY, "Optional. Blank = keyless (1,000 lookups a day)")
+        iof.addRow("API key", self.io_key)
+        self.io_forget = QCheckBox("Forget the saved key")
+        self.io_forget.setVisible(self.secrets.has(SECRET_IO_KEY))
+        iof.addRow("", self.io_forget)
+        self.io_err = self._hint("", theme.FAIL)
+        iof.addRow(self.io_err)
+        iof.addRow(self._hint("A free key allows 50,000 lookups a month. The key is kept in the OS secure "
+                              "store, never in the settings file."))
+        nv.addWidget(self.io_panel)
+
+        # Custom
+        self.custom_panel = QWidget()
+        self.custom_panel.setObjectName("locationPanel")
+        cf = self._sub_form(self.custom_panel)
+        self.custom_url = QLineEdit(s.location_custom_url)
+        self.custom_url.setPlaceholderText("https://example.com/json/{ip}")
+        cf.addRow("URL", self.custom_url)
+        self.custom_url_err = self._hint("", theme.FAIL)
+        cf.addRow(self.custom_url_err)
+        self.custom_header = QLineEdit(s.location_custom_header)
+        self.custom_header.setPlaceholderText("Optional, e.g. X-Api-Key")
+        cf.addRow("Header name", self.custom_header)
+        self.custom_secret = self._secret_edit(SECRET_CUSTOM, "Optional. Sent as the header, or as {key} in the URL")
+        cf.addRow("Key / value", self.custom_secret)
+        self.custom_forget = QCheckBox("Forget the saved key")
+        self.custom_forget.setVisible(self.secrets.has(SECRET_CUSTOM))
+        cf.addRow("", self.custom_forget)
+        self.custom_map = {}
+        for k in CUSTOM_FIELDS:
+            e = QLineEdit(s.location_custom_map.get(k, ""))
+            e.setPlaceholderText(f"JSON path, e.g. data.{k}")
+            self.custom_map[k] = e
+            cf.addRow(f"{CUSTOM_FIELD_LABELS[k]} path", e)
+            e.textChanged.connect(self._update_custom_errors)
+        self.custom_err = self._hint("", theme.FAIL)
+        cf.addRow(self.custom_err)
+        self.custom_url.textChanged.connect(self._update_custom_errors)
+        self.custom_header.textChanged.connect(self._update_custom_errors)
+        nv.addWidget(self.custom_panel)
+
+        self.loc_attr = self._hint("")
+        nv.addWidget(self.loc_attr)
+        form.addRow(nest)
+
+        for e in [self.lite_db, self.lite_asn, self.io_key, self.custom_url, self.custom_header, self.custom_secret,
+                  *self.custom_map.values()]:
+            e.setFixedHeight(29)                    # same row height as the rest of this dialog
+        self.loc_source.currentIndexChanged.connect(self._update_location)
+        self.lookups.toggled.connect(self._update_location)
+        self._update_lite_warning()
+        self._update_custom_errors()
+        self._update_location()
+
+    def _update_lite_warning(self) -> None:
+        msgs = [w for w in (lite_file_warning(self.lite_db.text().strip()),
+                            lite_file_warning(self.lite_asn.text().strip())) if w]
+        if len(msgs) == 2 and msgs[0] == msgs[1]:
+            msgs = msgs[:1]
+        self.lite_warn.setText(" ".join(msgs))
+        self.lite_warn.setVisible(bool(msgs) and self.loc_source.currentData() == SOURCE_LITE)
+
+    def _custom_errors(self):
+        url = self.custom_url.text().strip()
+        url_err = validate_custom_url(url) if (url or self.loc_source.currentData() == SOURCE_CUSTOM) else ""
+        other = ""
+        if self.loc_source.currentData() == SOURCE_CUSTOM:
+            other = validate_header_name(self.custom_header.text()) or                 validate_custom_mapping({k: e.text() for k, e in self.custom_map.items()})
+        return url_err, other
+
+    def _update_custom_errors(self) -> None:
+        url_err, other = self._custom_errors()
+        self.custom_url_err.setText(url_err)
+        self.custom_url_err.setVisible(bool(url_err))
+        self.custom_err.setText(other)
+        self.custom_err.setVisible(bool(other))
+
+    def _update_location(self) -> None:
+        sid = self.loc_source.currentData()
+        self.lite_panel.setVisible(sid == SOURCE_LITE)
+        self.io_panel.setVisible(sid == SOURCE_IO)
+        self.custom_panel.setVisible(sid == SOURCE_CUSTOM)
+        self.io_err.setVisible(bool(self.io_err.text()))
+        self.loc_consent_note.setVisible(sid != SOURCES[0][0] and not self.lookups.isChecked())
+        attr = attribution_for(sid)
+        if attr:
+            self.loc_attr.setText(f"{attr[0]} {self._link(attr[1])}.")
+        self.loc_attr.setVisible(bool(attr))
+        self._update_lite_warning()
+        self._update_custom_errors()
+        if self.isVisible():                        # re-fit once shown; before that the first show sizes it
+            self.adjustSize()
+
+    def _save_secret(self, name: str, edit: QLineEdit, forget: QCheckBox, err_label: QLabel) -> bool:
+        value = edit.text().strip()
+        try:
+            if value:
+                self.secrets.set(name, value)
+            elif forget.isChecked():
+                self.secrets.delete(name)
+        except SecretStoreError as exc:
+            err_label.setText(f"Key not saved: {exc}.")
+            err_label.setVisible(True)
+            return False
+        edit.clear()
+        return True
 
     @staticmethod
     def _section(text: str) -> QLabel:
@@ -120,7 +322,25 @@ class SettingsDialog(QDialog):
         except ValueError:
             QMessageBox.warning(self, "Settings", "The dish address must be an IP address.")
             return
+        url_err, other = self._custom_errors()
+        if url_err or other:                        # an http:// or otherwise bad Custom source is never saved
+            self._update_custom_errors()
+            if url_err:
+                self.custom_url.setFocus()
+            return
+        sid = self.loc_source.currentData()
+        if sid == SOURCE_IO and not self._save_secret(SECRET_IO_KEY, self.io_key, self.io_forget, self.io_err):
+            return
+        if sid == SOURCE_CUSTOM and not self._save_secret(SECRET_CUSTOM, self.custom_secret, self.custom_forget,
+                                                          self.custom_err):
+            return
         s = self.store.value
+        s.location_source = sid
+        s.location_lite_db = self.lite_db.text().strip()
+        s.location_lite_asn_db = self.lite_asn.text().strip()
+        s.location_custom_url = self.custom_url.text().strip()
+        s.location_custom_header = self.custom_header.text().strip()
+        s.location_custom_map = {k: e.text().strip() for k, e in self.custom_map.items() if e.text().strip()}
         s.target, s.interval_s, s.dish_lan_ip = target, float(self.interval.value()), dish
         s.dish_label = self.dish_label.text().strip()
         s.notifications = self.notify.isChecked()
