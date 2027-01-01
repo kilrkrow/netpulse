@@ -17,7 +17,7 @@ from core.rc.describe import telling_hop, trace_of
 from core.rc.ipclass import lookup_allowed
 from core.rc.model import (ORIGIN_MAIN, ROW_MAIN, SEG_DISH, SEG_GATEWAY, SEG_INTERNET, HopView, PathSnapshot, Verdict,
                            compute_stats)
-from core.rc.names import clean_host
+from core.rc.names import clean_host, program_title
 from core.rc.outages import fmt_duration, fmt_time, segment_label
 from core.rc.simple_text import simple_verdict
 from core.rc.tracetext import format_trace, trace_from_row
@@ -48,6 +48,8 @@ class PathPage(QWidget):
         super().__init__(parent)
         self.ctl, self.settings = controller, settings_store
         self.alerts, self.dossier, self.udp = alerts, dossier, udp
+        if udp is not None:
+            udp.changed.connect(self._udp_changed)
         self._snap: Optional[PathSnapshot] = None
         self._verdict: Optional[Verdict] = None
         self._clear_watch: Set[str] = set()     # rows the user wants to hear about when they are clear again
@@ -212,7 +214,18 @@ class PathPage(QWidget):
                           and same_program(s.program, d.edit.text())), None)
             if first:
                 self.select(row_key(first))
+            else:
+                self.verdict.set_hint(f"Watching {program_title(d.edit.text().strip())}. Its servers get a row as soon as "
+                                      "it connects.")
         d.deleteLater()
+
+    def _udp_changed(self, state: str, text: str) -> None:
+        """The helper can stop long after the window that started it was closed: never let that pass silently."""
+        src = self.ctl.programs.source
+        if state == "failed":
+            if src.udp is self.udp:
+                src.udp = None
+            self.verdict.set_hint(text)
 
     def look_up(self, text: str) -> None:
         host = clean_host(text)

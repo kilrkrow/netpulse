@@ -6,14 +6,14 @@ import html
 import threading
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser,
-                               QVBoxLayout)
+                               QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
 from core.location import attribution_for, source_label
-from core.rc.conns import Server
+from core.rc.conns import Look, Server, same_program, squash
 from core.rc.ipclass import parse_ip, skip_reason
 from core.rc.names import program_title
 from core.rc.tracetext import Trace, format_trace, run_trace
@@ -485,23 +485,44 @@ class AddProgramDialog(QDialog):
         lay.setSpacing(8)
         top = QHBoxLayout()
         self.edit = QLineEdit(program)
-        self.edit.setPlaceholderText("Program name, for example EmberReach.exe")
+        self.edit.setPlaceholderText("Type a few letters, or pick from the list")
         self.edit.setFixedHeight(32)
         self.edit.textChanged.connect(self._changed)
-        self.pick_btn = QPushButton("Pick from running programs")
+        self.edit.returnPressed.connect(self._enter)
+        self.edit.installEventFilter(self)
+        self.pick_btn = QPushButton("Show running programs")
         self.pick_btn.setFixedHeight(30)
+        self.pick_btn.setAutoDefault(False)
         self.pick_btn.clicked.connect(self._pick)
         top.addWidget(self.edit, 1)
         top.addWidget(self.pick_btn)
         lay.addLayout(top)
-        self.picker = QListWidget()
-        self.picker.hide()
-        self.picker.itemActivated.connect(self._picked)
-        self.picker.itemClicked.connect(self._picked)
-        lay.addWidget(self.picker, 1)
+        # two faces: the list of programs, or the servers of the chosen one; each gets the whole window
+        self.browse = QWidget()
+        self.browse.setObjectName("plain")
+        b = QVBoxLayout(self.browse)
+        b.setContentsMargins(0, 0, 0, 0)
+        b.setSpacing(8)
+        self.picker = _table(["PROGRAM", "FILE", "SERVERS NOW"], [330, 330, 120])
+        self.picker.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.picker.cellClicked.connect(lambda r, _c: self._picked(r))
+        self.picker.cellActivated.connect(lambda r, _c: self._picked(r))
+        b.addWidget(self.picker, 1)
+        b.addWidget(_dim("Programs with a window come first. Type to narrow the list."))
+        lay.addWidget(self.browse, 1)
+        self._listed: List[Tuple[str, str, str]] = []
+        self._show_all = False                  # the button: the whole list, whatever the box says
+        self._as_typed = ""                     # the user chose to watch exactly this name
+        self.chosen_box = QWidget()
+        self.chosen_box.setObjectName("plain")
+        outer, lay = lay, QVBoxLayout(self.chosen_box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        outer.addWidget(self.chosen_box, 1)
         self.head = QLabel("")
         theme.style(self.head, theme.ui_font(13, True))
         self.sub = _dim()
+        self.sub.linkActivated.connect(self.edit.setText)
         lay.addWidget(self.head)
         lay.addWidget(self.sub)
         self.table = _table(["", "SERVER", "ADDRESS", "REMOTE PORT", "OPEN FOR", "COUNT"], [40, 260, 170, 170, 100, 70])
@@ -520,16 +541,18 @@ class AddProgramDialog(QDialog):
         self.with_udp.toggled.connect(self._udp_toggled)
         if udp is not None:
             udp.changed.connect(self._udp_changed)
+        lay = outer
         row = QHBoxLayout()
         self.sample = QLabel("SIMULATED DATA" if ctl.simulate else "")
         self.sample.setStyleSheet(f"color: {theme.WARN}; font-weight: bold;")
         row.addWidget(self.sample)
         row.addStretch()
         cancel = QPushButton("Cancel")
+        cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
         self.ok = QPushButton("Monitor servers")
         self.ok.setObjectName("primary")
-        self.ok.setDefault(True)
+        self.ok.setAutoDefault(False)           # Enter in the box picks from the list, it does not close the window
         self.ok.clicked.connect(self.accept)
         row.addWidget(cancel)
         row.addWidget(self.ok)
@@ -553,39 +576,127 @@ class AddProgramDialog(QDialog):
 
     # ------------------------------------------------------------------ program
     def _pick(self) -> None:
-        if self.picker.isVisible():
-            self.picker.hide()
-            return
-        self.picker.clear()
-        self.picker.addItems(self.source.programs())
-        self.picker.show()
-        self.picker.setFocus()
+        self._show_all = not self._show_all
+        self._as_typed = ""
+        self.refresh()
+        self.edit.setFocus()
 
-    def _picked(self, item) -> None:
-        self.picker.hide()
-        self.edit.setText(item.text())
+    def _picked(self, row: int) -> None:
+        if not 0 <= row < len(self._listed):
+            return
+        name = self._listed[row][0]
+        self._show_all = False
+        if name == self.edit.text().strip():
+            self._as_typed = name
+            self.refresh()
+        else:
+            self.edit.setText(name)
+
+    def _enter(self) -> None:
+        if self.browse.isVisibleTo(self):
+            self._picked(max(0, self.picker.currentRow()))
+
+    def eventFilter(self, o, e):
+        """Up and down in the box move through the list."""
+        if o is self.edit and e.type() == QEvent.Type.KeyPress and self.browse.isVisibleTo(self) \
+                and e.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up) and self._listed:
+            step = 1 if e.key() == Qt.Key.Key_Down else -1
+            self.picker.selectRow(max(0, min(len(self._listed) - 1, self.picker.currentRow() + step)))
+            return True
+        return super().eventFilter(o, e)
 
     def _changed(self) -> None:
         self._off.clear()
+        self._show_all, self._as_typed = False, ""
         self.refresh()
+
+    def _browse(self, name: str) -> bool:
+        """Fill the list of programs. False when the box already names one, or nothing running resembles it."""
+        if self._as_typed and not self._show_all:
+            return False
+        progs = self.source.overview()
+        if not self._show_all:
+            if any(same_program(p.name, name) for p in progs):
+                return False
+            if name:
+                progs = [p for p in progs if squash(name) in squash(p.name)] if squash(name) else []
+                if not progs:
+                    return False
+        listed = [(p.name, program_title(p.name), str(p.servers) if p.servers else "--") for p in progs]
+        if name and not self._show_all:
+            listed.append((name, f"Not running yet: wait for {program_title(name)}", ""))
+        if listed != self._listed or not self.picker.rowCount():
+            cur = self.picker.currentRow()
+            keep = self._listed[cur][0] if 0 <= cur < len(self._listed) else ""
+            pos = self.picker.verticalScrollBar().value()
+            self._listed = listed
+            self.picker.setRowCount(len(listed))
+            for i, (file, title, n) in enumerate(listed):
+                for j, v in enumerate((title, file, n)):
+                    self.picker.setItem(i, j, QTableWidgetItem(v))
+            self.picker.selectRow(next((i for i, x in enumerate(listed) if x[0] == keep), 0))
+            self.picker.verticalScrollBar().setValue(pos)
+        return True
+
+    def _why_empty(self, look: Look) -> str:
+        """Why no server is listed, as far as Windows tells, and what to do about it."""
+        out = []
+        udp = self.udp.state if self.udp is not None else ("on" if self._udp_on() else "off")
+        if self.ctl.simulate:
+            udp = "on" if self._udp_on() else "off"
+        if udp == "on":
+            heard = self.udp.table.programs_heard() if self.udp is not None and not self.ctl.simulate else 1
+            if heard:
+                ports = f"It has {look.udp_ports} UDP port{'s' if look.udp_ports != 1 else ''} open but nothing is moving" \
+                    if look.udp_ports else "It has no UDP ports open"
+                out.append(f"NetPulse is checking both TCP and UDP. {ports}, so it is not talking to a server. "
+                           "A game you play alone often does not.")
+            else:
+                out.append("NetPulse is checking TCP and UDP, but has not seen UDP traffic of any program yet. If that "
+                           "stays so, untick and tick the last option to ask Windows again.")
+        elif udp == "asking":
+            out.append("Waiting for your permission to look at its UDP traffic.")
+        elif look.udp_ports:
+            out.append(f"It has {look.udp_ports} UDP port{'s' if look.udp_ports != 1 else ''} open, so it may be talking that "
+                       "way. Windows only shows those servers after you tick \"Include game and call traffic\" below.")
+        else:
+            out.append("It has no UDP ports open either, so right now it is not talking to any server. "
+                       "A game you play alone often does not.")
+        if look.local:
+            out.append("It does talk to other programs on this PC.")
+        for name, how, n in look.related[:2]:
+            rel = "which started it" if how == "parent" else "which it started"
+            out.append(f"{html.escape(program_title(name))}, {rel}, is talking to {n} server{'s' if n != 1 else ''}: "
+                       f'<a href="{html.escape(name)}" style="color:{theme.CYAN};">show those</a>.')
+        out.append("Servers show up here as soon as it connects.")
+        return " ".join(out)
 
     def refresh(self) -> None:
         name = self.edit.text().strip()
-        self.servers = self.source.servers(name) if name else []
+        browsing = self._browse(name)
+        self.browse.setVisible(browsing)
+        self.chosen_box.setVisible(not browsing)
+        self.pick_btn.setText("Back" if self._show_all and name else "Show running programs")
+        self.pick_btn.setVisible(bool(name) and (self._show_all or not browsing))
+        self.ok.setVisible(not browsing)
+        look = self.source.look(name) if name and not browsing else Look()
+        self.servers = look.servers
         n = len(self.servers)
         title = program_title(name) if name else ""
-        running = bool(name) and self.source.running(name)
         if not name:
             self.head.setText("Which program?")
-            self.sub.setText("Type its name or pick it from the list of running programs.")
-        elif not running:
+            self.sub.setText("Type its name.")
+        elif not look.running:
             self.head.setText(f"{title} is not running")
             self.sub.setText("Start it, and its servers show up here.")
+        elif n:
+            self.head.setText(f"{title} is talking to {n} server{'s' if n != 1 else ''}")
+            self.sub.setText("Untick any you do not want. Each ticked server becomes its own row in the Path view.")
         else:
-            self.head.setText(f"{title} is talking to {n} server{'s' if n != 1 else ''}" if n else
-                              f"{title} has no open connections")
-            self.sub.setText("Untick any you do not want. Each ticked server becomes its own row in the Path view." if n
-                             else "Servers show up here as soon as it connects. Games often use UDP: see the last option.")
+            self.head.setText(f"{title} is not connected to a server right now")
+            self.sub.setText(self._why_empty(look))
+        if self.udp is not None and not self.ctl.simulate and self.udp.note():
+            self.udp_note.setText(self.udp.note())
         now = self.ctl.clock()
         self.table.blockSignals(True)
         self.table.setRowCount(n)
@@ -644,13 +755,14 @@ class AddProgramDialog(QDialog):
 
     def _update_ok(self) -> None:
         n = len(self.chosen())
-        waiting = not n and bool(self.edit.text().strip()) and self.keep.isChecked()
+        waiting = not n and bool(self.edit.text().strip()) and self.keep.isChecked() and \
+            not self.browse.isVisibleTo(self)
         self.ok.setText(f"Monitor {n} server{'s' if n != 1 else ''}" if n or not waiting else "Watch this program")
         self.ok.setEnabled(bool(n) or waiting)
 
     # ------------------------------------------------------------------ udp
     def _udp_on(self) -> bool:
-        return self.source.udp is not None
+        return self.source.udp is not None and (self.ctl.simulate or self.udp is None or self.udp.live)
 
     def _udp_toggled(self, on: bool) -> None:
         if self.ctl.simulate:
@@ -668,8 +780,6 @@ class AddProgramDialog(QDialog):
             self.refresh()
 
     def _udp_changed(self, state: str, text: str) -> None:
-        if text:
-            self.udp_note.setText(text)
         if state == "failed":
             self.source.udp = None
             self.with_udp.blockSignals(True)

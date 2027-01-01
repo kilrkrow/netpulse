@@ -33,7 +33,7 @@ Location in a full lookup comes from the **Location source** in Settings, and on
 
 ## Using it
 
-- **Add** (top right): a host name, an address or a program. The magnifier in the box looks something up without watching it.
+- **Add** (top right): a host name, an address or a program. For a program, type a few letters and pick it from the list of running ones. The magnifier in the box looks something up without watching it.
 - **Technical / Compact / Simple**: three drawings of the same data. Compact is a table; ticked rows are drawn together on the graph.
 - **Show hops** on a row traces its whole path (up to 5 paths at once). A row that starts failing shows its hops by itself.
 - **Right-click** this PC, a hop, a stretch or a row for its actions; the inspector at the bottom right has the same ones as buttons.
