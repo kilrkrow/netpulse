@@ -1,6 +1,6 @@
 """Developer helper: render the real main window in simulation mode and save widget grabs as PNG files.
 
-    python tools/shots.py OUTDIR [scenario[:view] ...]        view: technical (default), compact, simple, outages
+    python tools/shots.py OUTDIR [scenario[:view[:small]] ...]        view: technical (default), compact, simple, outages
 
 Also prints every text that did not fit, which depends on the fonts of the machine.
 
@@ -20,7 +20,8 @@ from ui.main_window import MainWindow           # noqa: E402
 from ui.rc import city_view, compact_view, path_view, theme, widgets         # noqa: E402
 from ui.rc.runtime import RcRuntime, resource_path             # noqa: E402
 
-DEFAULT = ["game-loss", "game-loss:compact", "game-loss:simple", "starlink-drop", "history:outages"]
+DEFAULT = ["game-loss", "game-loss:compact", "game-loss:compact:small", "starlink-drop:compact:small",
+           "game-loss:simple", "starlink-drop", "history:outages"]
 
 
 def wait(ms):
@@ -61,10 +62,10 @@ def main():
     print(f"fonts: {QFontInfo(theme.ui_font(10)).family()}, {QFontInfo(theme.mono(10)).family()}")
     cut = watch_for_cut_text()
     for name in sys.argv[2:] or DEFAULT:
-        scenario, _, view = name.partition(":")
+        scenario, view, small = (name.split(":") + ["", ""])[:3]
         rt = RcRuntime(app_main.APP_VERSION, scenario)
         win = MainWindow(rt)
-        win.resize(1440, 926)
+        win.resize(*((960, 690) if small else (1440, 926)))
         win.show()
         rt.start()
         wait(2500)
@@ -75,7 +76,7 @@ def main():
         wait(700)
         win.grab().save(os.path.join(out, name.replace(":", "-") + ".png"))
         for t in sorted(cut | too_narrow(win)):
-            print(f"{name}: {t}")
+            print(f"{name} at {win.width()}x{win.height()}: {t}")
         cut.clear()
         rt.stop()
         win._tray_mgr.hide()

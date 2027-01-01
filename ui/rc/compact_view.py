@@ -16,9 +16,18 @@ from ui.rc.path_view import AL, CellModel, cell_model, fmt_ms
 from ui.rc.widgets import ascii_elide, paint_spark, paint_vfd
 
 HEAD_H, LINE_H, FOOT_H = 31, 51, 30
-COLS = (("DESTINATION", 42), ("ADDRESS", 292), ("MODE", 462), ("LAST", 612), ("AVG", 702), ("JITTER", 782), ("LOSS", 872),
-        ("LAST 60 S", 1022), ("STATE", 1262))
-BASE_W = 1416
+LEFT = 42
+# column, width when there is room, width in the smallest window (texts that must be readable keep their space)
+COLS = (("DESTINATION", 250, 126), ("ADDRESS", 170, 125), ("MODE", 150, 138), ("LAST", 90, 66), ("AVG", 80, 62),
+        ("JITTER", 80, 62), ("LOSS", 150, 108), ("LAST 60 S", 240, 80), ("STATE", 154, 125))
+WIDE_W, MIN_W = LEFT + sum(c[1] for c in COLS), LEFT + sum(c[2] for c in COLS)
+
+
+def column_widths(total: float) -> Dict[str, float]:
+    if total >= WIDE_W:
+        return {n: wide * (total - LEFT) / (WIDE_W - LEFT) for n, wide, _ in COLS}
+    k = max(0.0, (total - MIN_W) / (WIDE_W - MIN_W))
+    return {n: small + (wide - small) * k for n, wide, small in COLS}
 
 
 class _Table(QWidget):
@@ -147,21 +156,26 @@ class CompactView(QScrollArea):
             self.lines.append((row_key(r.id), r.name, r.ip or r.host, mode, m, r.target, text, col))
         self.ticked &= {ln[0] for ln in self.lines}
         h = HEAD_H + len(self.lines) * LINE_H + FOOT_H
-        self.table.resize(max(900, self.viewport().width()), h)
+        self.table.resize(max(MIN_W, self.viewport().width()), h)
         self.setMaximumHeight(h + 2)
         self.table.update()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.table.resize(max(900, self.viewport().width()), self.table.height())
+        self.table.resize(max(MIN_W, self.viewport().width()), self.table.height())
 
     # ------------------------------------------------------------------ painting
     def paint(self, w: QWidget) -> None:
         p = QPainter(w)
         W = w.width()
-        xs: Dict[str, float] = {n: (42 + (x - 42) * (W - 42) / (BASE_W - 42)) for n, x in COLS}
-        names = [n for n, _ in COLS]
-        width = {n: (xs[names[i + 1]] if i + 1 < len(names) else W) - xs[n] - 12 for i, n in enumerate(names)}
+        full = column_widths(W)
+        xs: Dict[str, float] = {}
+        x = float(LEFT)
+        for n, w_ in full.items():
+            xs[n] = x
+            x += w_
+        names = list(full)
+        width = {n: w_ - 12 for n, w_ in full.items()}
         p.fillRect(w.rect(), QColor(theme.PANEL))
         p.fillRect(QRectF(0, 0, W, HEAD_H), QColor(theme.PANEL_HI))
         cap = theme.ui_font(8.2)
