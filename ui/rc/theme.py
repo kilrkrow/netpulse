@@ -74,6 +74,13 @@ def ui_font(pt: float, bold: bool = False) -> QFont:
     return f
 
 
+def style(widget, font: QFont, color: str = TEXT) -> None:
+    """Font and color of one label. The application style sheet sets a font on every widget and wins over setFont()."""
+    widget.setFont(font)
+    widget.setStyleSheet(f"font-family: '{font.family()}'; font-size: {font.pointSizeF():g}pt; "
+                         f"font-weight: {'bold' if font.bold() else 'normal'}; color: {color};")
+
+
 APP_QSS = f"""
 * {{ outline: 0; }}
 QMainWindow, QDialog, QWidget {{
@@ -126,6 +133,14 @@ QPushButton#stopBtn {{ background: #2e1214; border-color: #b83a43; color: {FAIL}
 QPushButton#stopBtn:hover {{ background: #8d2a31; color: #ffffff; }}
 QPushButton#primary {{ background: #0a3038; border-color: {CYAN}; color: {CYAN}; font-weight: bold; }}
 QPushButton#primary:hover {{ background: #0f5766; color: #ffffff; }}
+QPushButton#segment {{ min-width: 0; padding: 4px 4px; }}
+QPushButton#segment:checked {{ background: #0c3b45; color: {CYAN}; font-weight: bold; }}
+QToolButton#split {{
+    background-color: {PANEL_HI}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px 20px 4px 10px; border-radius: 0;
+}}
+QToolButton#split:hover {{ border-color: {CYAN}; color: #ffffff; }}
+QToolButton#split::menu-button {{ border: none; border-left: 1px solid {BORDER}; width: 19px; }}
+QToolButton#split::menu-arrow {{ image: url(@ASSETS@/arrow_down.png); width: 9px; height: 5px; }}
 QTableWidget, QTableView, QListWidget, QTreeWidget {{
     background-color: {PANEL}; border: 1px solid {BORDER}; gridline-color: {GRID};
     selection-background-color: #0f3a44; selection-color: #ffffff; outline: 0; alternate-background-color: {PANEL_HI};
@@ -149,8 +164,10 @@ QMessageBox, QDialog {{ background-color: {PANEL}; }}
 QMessageBox QPushButton {{ min-width: 80px; }}
 QFormLayout QLabel {{ color: {DIM}; }}
 QCheckBox {{ color: {TEXT}; spacing: 6px; }}
-QCheckBox::indicator {{ width: 13px; height: 13px; border: 1px solid #2c4150; border-radius: 0; background: {BG}; }}
-QCheckBox::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; }}
+QCheckBox::indicator, QTableView::indicator {{ width: 13px; height: 13px; border: 1px solid #2c4150; border-radius: 0; background: {BG}; }}
+QCheckBox::indicator:checked, QTableView::indicator:checked {{
+    background: {CYAN}; border-color: {CYAN}; image: url(@ASSETS@/check.png);
+}}
 QScrollArea {{ border: none; background: transparent; }}
 QMenu {{ background-color: {PANEL}; color: {TEXT}; border: 1px solid #2c4150; padding: 2px; }}
 QMenu::item {{ padding: 5px 26px 5px 22px; border: 1px solid transparent; }}
@@ -158,7 +175,7 @@ QMenu::item:selected {{ background-color: #0f3a44; border-color: #1b6677; color:
 QMenu::item:disabled {{ color: {DIM}; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 3px 4px; }}
 QMenu::indicator {{ width: 12px; height: 12px; margin-left: 5px; border: 1px solid #2c4150; background: {BG}; border-radius: 0; }}
-QMenu::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; }}
+QMenu::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; image: url(@ASSETS@/check.png); }}
 QGroupBox {{ border: 1px solid {BORDER}; margin-top: 10px; padding-top: 8px; border-radius: 0; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 8px; color: {DIM}; padding: 0 4px; }}
 """

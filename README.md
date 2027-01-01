@@ -2,19 +2,21 @@
 
 Windows tray tool that tells you which hop is breaking your connection — instantly, in plain English.
 
-![NetPulse path map showing a Starlink dish outage with FAULT STARTS HERE marker](docs/screenshots/hero.png)
+![NetPulse during a Starlink outage: the dish is marked FAULT STARTS HERE and everything past it is greyed out](docs/screenshots/hero.png)
 
 When your internet goes down, you can't tell whether it's your router, your dish, your ISP, or the destination. NetPulse probes every hop on the path to a stable target continuously and surfaces a plain-English verdict with the evidence — no guessing, no manual traceroutes.
 
 ## What it does
 
-- **Path map** — a row of instrument cells, one per hop, with live latency, loss, jitter and a 60-second phosphor trace
-- **Verdict** — plain-English diagnosis above the map ("Dish is down: your router is fine, the Starlink link is not") with the evidence listed below it; says "Can't tell" instead of guessing when data is thin
+- **One view, many destinations** - watch game servers, calls and sites side by side. The hops they share are drawn once; each destination has its own row after the split
+- **Path map** - live latency, loss, jitter and a 60-second trace per hop. When something breaks, only the failed hop is red and everything past it is greyed out
+- **Verdict** - a plain-English diagnosis ("Dish is down: your router is fine, the Starlink link is not") with its evidence. It compares destinations, so it can also say "That server is losing packets. Your connection is fine." It says "Can't tell" instead of guessing when data is thin
+- **Add a program** - type or pick a program and NetPulse shows the servers it talks to and watches them, including ones that appear later
 - **Outage log** — every disconnect is stored in a local SQLite database with start time, duration and failing segment; survives restarts
 - **Copy report** — one click puts a plain-text summary on the clipboard for support calls
-- **Dossier** — click any hop or type a domain/IP to see ASN, owner, country, reverse DNS and WHOIS; uses only free, key-less sources
-- **Classic tools** — ping monitor, traceroute, alerts (latency/loss/jitter rules with tray notifications)
-- **Runs unprivileged** — uses the Windows ICMP API directly; no admin rights, no raw sockets, no router login
+- **Everything else is a right-click away** - look up a host (DNS, WHOIS, owner), trace now, copy as traceroute text, export CSV, alert me about this path, pause
+- **Simple view** - the same facts as a little city: your house, your garage, the sky bridge, and roads to the buildings you visit
+- **Runs unprivileged** - uses the Windows ICMP API directly; no raw sockets, no router login. Only *Include game and call traffic (UDP)* needs administrator rights: Windows then asks for permission for a small separate helper, and NetPulse itself stays unprivileged
 
 ## Quick start
 Dish detection: CGNAT addresses (100.64.0.0/10), the dish at `192.168.100.1` when reachable, and hops whose owner is Starlink (AS14593, only after you allow lookups).
@@ -25,17 +27,20 @@ Right-click the tray icon for the current status, **Copy report**, **Start with 
 
 ### Where data lives
 
-`%LOCALAPPDATA%\NetPulse\` holds `netpulse.db` (outage log and lookup cache) and `settings.json`. The older ping/dossier history stays in `%APPDATA%\NetPulse\history.json`. Nothing is written to the program folder.
+`%LOCALAPPDATA%\NetPulse\` holds `netpulse.db` (outage log and lookup cache) and `settings.json`. Hosts typed into versions up to 1.4 (`%APPDATA%\NetPulse\history.json`) are offered in the Add box. Nothing is written to the program folder.
 
-Dossier location comes from the **Location source** in Settings, and only while *Allow IP lookups* is on. It is **Off** by default. The choices are: IP2Location LITE (a local DB5 BIN file, plus an optional ASN LITE BIN, that you download yourself after signing up at https://www.ip2location.com/register?id=lite; nothing leaves the PC, and Settings warns when a file is more than 31 days old), IP2Location.io over HTTPS (keyless 1,000 lookups a day, or a free key for 50,000 a month), or a Custom HTTPS JSON service with dotted-path field mappings. Keys and header values are kept in the OS secure store (Windows Credential Manager), never in settings.json. Plain http:// sources are refused.
+Location in a full lookup comes from the **Location source** in Settings, and only while *Allow IP lookups* is on. It is **Off** by default. The choices are: IP2Location LITE (a local DB5 BIN file, plus an optional ASN LITE BIN, that you download yourself after signing up at https://www.ip2location.com/register?id=lite; nothing leaves the PC, and Settings warns when a file is more than 31 days old), IP2Location.io over HTTPS (keyless 1,000 lookups a day, or a free key for 50,000 a month), or a Custom HTTPS JSON service with dotted-path field mappings. Keys and header values are kept in the OS secure store (Windows Credential Manager), never in settings.json. Plain http:// sources are refused.
 
-## Classic tools
+## Using it
 
-- **Monitor** - ICMP ping sessions with response times and packet loss, per-process connection watching
-  (the ping Interval, Timeout and Graph length for new sessions are in **Settings**, the gear icon at the top right of every tab; next to it are the **Export CSV** and **Share screenshot** icons)
-- **Traceroute** - multi-hop path analysis to any host
-- **Dossier** - DNS, location and WHOIS for a domain or IP
-- **Alerts** - configurable latency, loss and jitter rules with tray notifications
+- **Add** (top right): a host name, an address or a program. The magnifier in the box looks something up without watching it.
+- **Technical / Compact / Simple**: three drawings of the same data. Compact is a table; ticked rows are drawn together on the graph.
+- **Show hops** on a row traces its whole path (up to 5 paths at once). A row that starts failing shows its hops by itself.
+- **Right-click** this PC, a hop, a stretch or a row for its actions; the inspector at the bottom right has the same ones as buttons.
+- **Copy report** has a small menu with the screenshot, CSV and alert-rule actions.
+- **Settings**: ping interval, timeout and graph length, watched programs, DNS watching, lookups and alert rules.
+
+NetPulse pings the address of a server. It lists ports but never connects to them, and a server that ignores pings is shown as "does not answer pings", not as down.
 
 ## Run from source
 
@@ -49,16 +54,21 @@ Python 3.10 or later on Windows. The tray icon appears in the system tray; right
 To try the full UI without touching your real network:
 
 ```bash
-python main.py --simulate dish-outage
+python main.py --simulate game-loss
+python main.py --simulate starlink-drop
 ```
 
-Other scenarios: `healthy`, `gateway-outage`, `internet-outage`, `cant-tell`, `loss`, `latency`.
+Other scenarios: `many-paths`, `healthy`, `dish-outage`, `gateway-outage`, `internet-outage`, `cant-tell`, `loss`, `latency`.
 
 ## Screenshots
 
-![Dossier tab showing example.com DNS records, GeoIP and WHOIS data](docs/screenshots/feature-dossier.png)
+![Path view with six destinations where only one game server loses packets](docs/screenshots/feature-paths.png)
 
-*The Dossier tab — click any hop or type a domain to look up ASN, WHOIS and GeoIP without leaving the app.*
+*One server is losing packets; the others cross the same connection without trouble.*
+
+![Simple view drawing the connection as a city](docs/screenshots/feature-simple.png)
+
+*The simple view of the same moment.*
 
 ![Outage log showing a single simulated Starlink outage entry](docs/screenshots/feature-outages.png)
 
