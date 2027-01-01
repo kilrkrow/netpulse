@@ -54,3 +54,16 @@ jobs:
           Start-Sleep 20
           if ($p.HasExited) { throw "NetPulse.exe ended with code $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+
+      # how it looks with the Windows fonts; the pictures are on the run's summary page
+      - name: Screenshots
+        if: runner.os == 'Windows'
+        run: |
+          $env:QT_QPA_PLATFORM = "windows"
+          python tools/shots.py shots
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: screenshots
+          path: shots
