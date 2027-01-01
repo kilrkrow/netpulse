@@ -190,9 +190,9 @@ class LookupDialog(QDialog):
             d.ip_resolved.connect(self._on_ip)
             d.dns_records_ready.connect(self._on_dns)
             d.geo_ready.connect(self._on_geo)
-            d.geo_unavailable.connect(lambda r, _t, m: self._note(r, m))
+            d.geo_unavailable.connect(self._on_geo_off)
             d.whois_ready.connect(self._on_whois)
-            d.error_occurred.connect(lambda r, s, m: self._note(r, f"{s.upper() if s == 'whois' else s}: {m}"))
+            d.error_occurred.connect(self._on_error)       # methods, not lambdas: Qt drops them with the window
             d.finished.connect(self._on_done)
         self.start()
 
@@ -282,6 +282,12 @@ class LookupDialog(QDialog):
         if self._mine(req):
             self.notes.append(text if text.endswith(".") else text + ".")
             self._render()
+
+    def _on_geo_off(self, req: int, _t: str, text: str) -> None:
+        self._note(req, text)
+
+    def _on_error(self, req: int, source: str, text: str) -> None:
+        self._note(req, f"{source.upper() if source == 'whois' else source}: {text}")
 
     def _on_ip(self, req: int, _t: str, ip: str) -> None:
         if self._mine(req) and ip != self.target:

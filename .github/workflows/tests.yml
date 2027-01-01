@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 25
     env:
       QT_QPA_PLATFORM: offscreen
+      NETPULSE_TEST_ALLOW_ELEVATED: "1"      # GitHub's Windows runner is an administrator
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +48,7 @@ jobs:
       - name: Start the executable
         if: runner.os == 'Windows'
         run: |
+          $env:QT_QPA_PLATFORM = "windows"
           $env:NETPULSE_DATA_DIR = "$env:RUNNER_TEMP\np-data"
           $p = Start-Process "$env:RUNNER_TEMP\dist\NetPulse\NetPulse.exe" -ArgumentList "--simulate game-loss" -PassThru
           Start-Sleep 20
