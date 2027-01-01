@@ -54,7 +54,7 @@ if not exist "%VENV%\Scripts\python.exe" (
 REM Install/upgrade build dependencies into the venv
 echo Installing build dependencies... >> build.log
 "%PYTHON%" -m pip install --upgrade --quiet pip >> build.log 2>&1
-"%PYTHON%" -m pip install --quiet pyinstaller PySide6 dnspython python-whois requests >> build.log 2>&1
+"%PYTHON%" -m pip install --quiet pyinstaller -r requirements.txt >> build.log 2>&1
 
 echo.
 echo Building NetPulse.exe ...
