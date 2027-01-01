@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QObject, Signal
 
 from core.location import UNAVAILABLE, GeoInfo  # noqa: F401  (GeoInfo is part of this module's API)
+from core.rc.ipclass import lookup_allowed, parse_ip
 
 try:
     import dns.exception
@@ -174,25 +175,30 @@ class DossierEngine(QObject):
     def _do_lookup(self, request_id: int, target: str):
         result = DossierResult(target=target)
 
-        ip = _resolve_ip(target)
+        literal = parse_ip(target) is not None
+        ip = target if literal else _resolve_ip(target)
+        if literal and not lookup_allowed(ip):           # a private address is never sent, whatever asked for it
+            result.resolved_ip = ip
+            self.finished.emit(request_id, result)
+            return
         if ip:
             result.resolved_ip = ip
             self.ip_resolved.emit(request_id, target, ip)
         else:
             self.error_occurred.emit(request_id, "resolve", f"Could not resolve {target}")
 
-        if ip:
+        if ip and lookup_allowed(ip):
             reverse_dns = _reverse_dns(ip)
             if reverse_dns:
                 result.reverse_dns = reverse_dns
                 self.reverse_dns_ready.emit(request_id, target, reverse_dns)
 
-        records, dns_errors = _get_dns_records(target)
+        records, dns_errors = ([], {}) if literal else _get_dns_records(target)
         result.dns_records = records
         result.errors.update(dns_errors)
         self.dns_records_ready.emit(request_id, target, records)
 
-        if ip:
+        if ip and lookup_allowed(ip):
             if self._location is None:
                 geo, why = None, "no location source"
             else:

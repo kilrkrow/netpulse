@@ -100,7 +100,7 @@ def paint_vfd(p: QPainter, x: float, y: float, w: float, h: float, value: Option
 
 
 def paint_spark(p: QPainter, r: QRectF, color: str, pts, now: float, interval_s: float = 1.0,
-                window_s: float = 60.0) -> None:
+                window_s: float = 60.0, lost: str = theme.FAIL) -> None:
     """A small history trace drawn straight onto another widget: grid, 1 px line, loss ticks, newest point."""
     p.setPen(QPen(QColor(theme.GRID), 1))
     for i in range(7):
@@ -112,7 +112,7 @@ def paint_spark(p: QPainter, r: QRectF, color: str, pts, now: float, interval_s:
     vals = sorted(v for _t, v in pts if v is not None)
     top = nice_ceiling(vals[min(len(vals) - 1, int(len(vals) * 0.98))] * 1.3) if vals else 10.0
     floor = r.bottom() - 7
-    tick = QColor(theme.FAIL)
+    tick = QColor(lost)
     tick.setAlphaF(0.75)
     gap = trace_break_gap(interval_s)
     last = None
@@ -232,7 +232,8 @@ class PhosphorGraph(QWidget):
         left = 0 if self.compact else 40
         bottom_pad = 0 if self.compact else 14
         loss_h = 5 if self.compact else 8
-        plot = QRectF(left, 2, w - left - 3, h - 4 - bottom_pad)
+        top = 2 if self.compact else 7
+        plot = QRectF(left, top, w - left - 3, h - top - 2 - bottom_pad)
         # grid
         gx = 6 if self.compact else 10
         gy = 2 if self.compact else 5
@@ -273,6 +274,7 @@ class PhosphorGraph(QWidget):
 
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         break_gap = trace_break_gap(self.interval_s)
+        dash = max(6.0 / max(sx, 1e-6), 1.01 * self.interval_s)
         for color, pts, dashed in self._series:
             base = QColor(color)
             # loss ticks first (behind the trace)
@@ -297,12 +299,11 @@ class PhosphorGraph(QWidget):
                 age = k / max(1, n - 1)                  # 0 = oldest, 1 = newest
                 col = QColor(base)
                 col.setAlphaF(0.30 + 0.70 * age)
-                pen = QPen(col, 1)
-                if dashed:
-                    pen.setStyle(Qt.PenStyle.DashLine)
-                p.setPen(pen)
+                p.setPen(QPen(col, 1))
                 for (x1, y1, ta), (x2, y2, tb) in zip(seg, seg[1:]):
                     if tb - ta > break_gap:        # a long silence is a break in the line, not a slope
+                        continue
+                    if dashed and int(ta / dash) % 2:   # a pen's own dashes restart on every short segment
                         continue
                     p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
             x, y, _t = path[-1]

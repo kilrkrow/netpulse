@@ -116,6 +116,12 @@ class ProgramWatcher:
                 return w.servers[ip]
         return next((s for s in self.source.servers(program) if s.ip == ip), None)
 
+    def servers_of(self, program: str) -> Dict[str, Server]:
+        """What the last look found, without looking again (cheap enough for every repaint)."""
+        with self._lock:
+            w = self._watches.get(self._key(program))
+            return dict(w.servers) if w else {}
+
     def _rows(self, w: Watch) -> List[str]:
         return [s.id for s in self.paths.specs() if s.program and same_program(s.program, w.program)]
 

@@ -14,9 +14,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import List, Optional
 
-from core.rc.model import (CONF_HIGH, CONF_LOW, CONF_MEDIUM, KIND_DEGRADED, KIND_HEALTHY, KIND_MEASURING, KIND_OUTAGE,
-                           KIND_UNKNOWN, ORIGIN_DNS, ORIGIN_MAIN, ORIGIN_PROGRAM, SEG_DISH, SEG_GATEWAY, SEG_INTERNET,
-                           SEG_PC, STATUS_FAIL, STATUS_INFO, STATUS_OK, STATUS_WARN, Evidence, HopView, PathSnapshot,
+from core.rc.model import (CONF_HIGH, CONF_LOW, CONF_MEDIUM, KIND_DEGRADED, KIND_HEALTHY, KIND_OUTAGE,
+                           KIND_UNKNOWN, ORIGIN_MAIN, ORIGIN_PROGRAM, SEG_DISH, SEG_GATEWAY, SEG_INTERNET,
+                           STATUS_FAIL, STATUS_INFO, STATUS_OK, STATUS_WARN, Evidence, HopView, PathSnapshot,
                            RowView, Verdict)
 from core.rc.verdict import (STATE_DOWN, STATE_LOSSY, STATE_MEASURING, STATE_OK, STATE_SILENT, HopAssessment,
                              VerdictConfig, VerdictEngine, assess_hop)
@@ -226,7 +226,8 @@ def _place(snap: PathSnapshot, v: Verdict) -> str:
     if v.segment == SEG_GATEWAY:
         return "your router"
     if v.segment == SEG_DISH:
-        return snap.segment_name(SEG_DISH).title()
+        name = snap.segment_name(SEG_DISH).title()
+        return "the dish" if name == "Dish" else name
     return f"hop {v.ttl}"
 
 
@@ -256,10 +257,9 @@ def _destination_only(snap: PathSnapshot, v: Verdict, bad: List[RowState], good:
         where = f"{thing} only shows at the far end, past everything your paths share."
     else:
         where = f"{thing} is somewhere past the part your paths share."
-    others = _names([g.row for g in good], 3)
-    via = f"your router, {_isp(snap)} " if any(h.segment == SEG_DISH for h in snap.hops) else "your router and provider "
-    v.explanation = (f"{where} {others[0].upper() + others[1:]} cross{'es' if len(good) == 1 else ''} {via}"
-                     "without trouble, so there is nothing to fix on your side.")
+    via = f"router, {_isp(snap)}" if any(h.segment == SEG_DISH for h in snap.hops) else "router and provider"
+    who = "Your other path crosses" if len(good) == 1 else f"Your {len(good)} other paths cross"
+    v.explanation = f"{where} {who} the same {via} without trouble."
     v.confidence = CONF_HIGH if len(good) >= 2 and (located or st.state == STATE_DOWN) else CONF_MEDIUM
     lines = [_row_evidence(b) for b in bad]
     if snap.trunk:

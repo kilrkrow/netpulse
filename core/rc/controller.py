@@ -39,6 +39,8 @@ class RcController:
         self.facts = facts                   # simulated runs: (owners, reverse names) instead of real lookups
         self.dns_fn = dns_fn if dns_fn is not None else ((lambda: []) if simulate else system_dns_servers)
         self._dns_checked = 0.0
+        self._dns_servers: List[str] = []
+        self.public_ip = ""
         kwargs = {}
         if route_fn is not None:
             kwargs["route_fn"] = route_fn
@@ -56,6 +58,7 @@ class RcController:
         self.research = IpResearch(db, **({"http_get": http_get} if http_get else {}))
         self.snapshot: Optional[PathSnapshot] = None
         self.verdict: Optional[Verdict] = None
+        self._base: Optional[Verdict] = None
         self._lock = threading.Lock()
         self._ident_tried = set()
         self._ident_busy = False
@@ -86,7 +89,8 @@ class RcController:
         snap.handoff_ttl = find_handoff(snap.hops) if self.settings.value.watch_handoff else None
         snap.rows = self.paths.views(snap)
         snap.trunk = trunk_length(snap.rows, snap.handoff_ttl)
-        verdict = combine(snap, self.verdicts.evaluate(snap), self.verdicts)
+        self._base = self.verdicts.evaluate(snap)
+        verdict = combine(snap, self._base, self.verdicts)
         with self._lock:
             self.snapshot, self.verdict = snap, verdict
         self.tracker.feed(verdict, snap)
@@ -97,6 +101,21 @@ class RcController:
         if self.on_update:
             self.on_update(snap, verdict)
         return verdict
+
+    def rebuild(self):
+        """The last snapshot with the rows as they are now, so a change shows at once. Logs nothing."""
+        with self._lock:
+            snap, base = self.snapshot, self._base
+        if snap is None or base is None:
+            return None
+        snap.segment_labels = self.segment_labels(snap)
+        snap.handoff_ttl = find_handoff(snap.hops) if self.settings.value.watch_handoff else None
+        snap.rows = self.paths.views(snap)
+        snap.trunk = trunk_length(snap.rows, snap.handoff_ttl)
+        verdict = combine(snap, base, self.verdicts)
+        with self._lock:
+            self.verdict = verdict
+        return snap, verdict
 
     def _on_snapshot(self, snap: PathSnapshot) -> None:
         self.process(snap)
@@ -153,11 +172,16 @@ class RcController:
         self._dns_checked = now
         threading.Thread(target=self.refresh_dns, args=(snap.gateway_ip,), name="np-dns", daemon=True).start()
 
+    def sync_dns_now(self) -> None:
+        """After a settings change: look at the DNS servers again at the next snapshot."""
+        self._dns_checked = 0.0
+
     def refresh_dns(self, gateway: Optional[str] = None) -> None:
         want = []
+        self._dns_servers = self.dns_fn()
         if self.settings.value.watch_dns:
             # a router that is also the DNS server is already on the path as hop 1
-            want = [ip for ip in self.dns_fn() if ip not in (gateway, self.settings.value.target)][:2]
+            want = [ip for ip in self._dns_servers if ip not in (gateway, self.settings.value.target)][:2]
         have = {s.host: s.id for s in self.paths.specs() if s.origin == ORIGIN_DNS}
         for ip, rid in have.items():
             if ip not in want:
@@ -228,6 +252,27 @@ class RcController:
         if self.facts is not None:
             return self.facts[0][ip][1] if ip in self.facts[0] else ""
         return self.research.cached_asn_name(ip) if self.settings.value.lookups_allowed else ""
+
+    def quick_facts(self, ip: str) -> IpReport:
+        """Owner, country and name of an address as far as already known. Sends nothing."""
+        if self.facts is not None:
+            return self.lookup_ip(ip)
+        return self.research.cached_report(ip) if self.settings.value.lookups_allowed else IpReport(ip=ip)
+
+    def dns_list(self) -> List[str]:
+        return list(self._dns_servers)
+
+    def find_public_ip(self) -> str:
+        """The address the internet sees, from OpenDNS (one DNS question). Only when the user asks for it."""
+        if self.simulate:
+            self.public_ip = "198.51.100.200"
+            return self.public_ip
+        import dns.resolver
+        r = dns.resolver.Resolver(configure=False)
+        r.nameservers = ["208.67.222.222", "208.67.220.220"]
+        r.lifetime = 5.0
+        self.public_ip = str(r.resolve("myip.opendns.com", "A")[0])
+        return self.public_ip
 
     def lookup_ip(self, ip: str, force: bool = False) -> IpReport:
         if self.facts is not None:

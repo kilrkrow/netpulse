@@ -1,6 +1,6 @@
 # NetPulse redesign: one view, many paths, actions in context
 
-Status: proposal, for review. Nothing here is built yet.
+Status: built. Section 9 records how the open points were settled and where the build differs from the proposal.
 
 ## 1. What NetPulse is for
 
@@ -228,9 +228,29 @@ Visuals: isometric ("not quite 2D") tiles laid along the path, drawn by Qt from 
 art (ComfyUI), fix the list of pieces and states so the set is made once, in one style. The DNSimple "How DNS works"
 comic is inspiration for tone only; all art is original.
 
-## 8. Open questions
+## 8. Open questions (settled, see 9)
 
 - Outages tab: keep as is, or become a timeline strip under the path?
 - How many light rows before compact mode turns on automatically?
 - Should *Keep watching* persist across restarts (watch this program whenever it runs)?
 - Elevation: run the whole app elevated, or a small elevated helper only for UDP observation?
+
+## 9. As built
+
+- **After a break, everything past it is grey.** Once nothing beyond the failed hop answers on any path, those hops and
+  rows read CUT OFF in grey, with the last good latency. Only the hop that failed is red. One reply from further on is
+  enough to call it a quiet router instead.
+- **Two tabs**: Path and Outages. The outage log stays a tab. Settings, screenshots, CSV and the report moved into the
+  top right corner of the Path page and its Copy report menu, so the icon dock is gone.
+- **Views** are chosen by hand (Technical, Compact, Simple) and remembered. Nothing switches by itself.
+- **Limits**: 5 traced paths (the main one included), 40 destinations, 12 rows per program.
+- **A failing ping-only row shows its hops by itself**, unless the whole connection is in trouble. That choice is not saved.
+- **Programs**: a watched program is remembered across restarts. A server's row goes away 10 minutes after its last
+  connection closed. Servers that were unticked or removed do not come back. Addresses on your own network are not added.
+- **UDP**: a small separate helper (`core/rc/udptrace.py`) listens to the Windows kernel's network events as administrator,
+  after the normal Windows prompt, once per run of NetPulse. NetPulse itself never runs elevated. The helper reads process
+  id, address and ports, never contents, and ends with NetPulse.
+- **Basics by default (E1)**: this PC's DNS servers are rows; the hand-off is marked when hop owners are known, which
+  needs lookups to be allowed.
+- **Hand-off and owners use one consent switch** and private addresses are never sent, also in a full lookup.
+- **Simple view (E2)** is drawn in code (isometric shapes), without image assets.

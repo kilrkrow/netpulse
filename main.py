@@ -5,8 +5,10 @@ Entry point: applies the instrument theme, starts the root-cause runtime and lau
 Command line:
   --background         start hidden in the system tray (used by Start with Windows)
   --simulate NAME      feed a scripted network (healthy, gateway-outage, dish-outage, internet-outage,
-                       cant-tell, loss, latency, ratelimit, measuring, history) into the real UI.
+                       cant-tell, loss, latency, ratelimit, measuring, history, and with several destinations:
+                       game-loss, starlink-drop, many-paths) into the real UI.
                        The environment variable NETPULSE_SIMULATE does the same. Not shown anywhere in the UI.
+  --udp-helper PIPE    internal: report UDP endpoints to a running NetPulse (started elevated, on request)
 """
 
 APP_VERSION = "1.4.5"
@@ -15,10 +17,6 @@ import argparse
 import os
 import sys
 
-os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
-
-import pyqtgraph as pg
-from PySide6.QtCore import Qt
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
@@ -27,8 +25,6 @@ from ui.rc import theme
 from ui.rc.runtime import RcRuntime, resource_path
 from ui.rc.tray import app_icon
 
-pg.setConfigOptions(antialias=True, background=theme.BG, foreground=theme.TEXT)
-
 APP_ID = "kilrkrow.NetPulse"
 
 
@@ -36,6 +32,7 @@ def _parse_args(argv):
     ap = argparse.ArgumentParser(prog="NetPulse", add_help=False)
     ap.add_argument("--background", action="store_true")
     ap.add_argument("--simulate", nargs="?", const="healthy", default=None)
+    ap.add_argument("--udp-helper", default=None, metavar="PIPE")
     args, _unknown = ap.parse_known_args(argv)
     if args.simulate is None:
         args.simulate = os.environ.get("NETPULSE_SIMULATE") or None
@@ -70,6 +67,9 @@ def _single_instance(name: str):
 
 def main():
     args = _parse_args(sys.argv[1:])
+    if args.udp_helper:                  # the small elevated process behind "Include game and call traffic"
+        from core.rc.udptrace import run_helper
+        return run_helper(args.udp_helper)
     _set_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("NetPulse")

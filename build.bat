@@ -54,7 +54,7 @@ if not exist "%VENV%\Scripts\python.exe" (
 REM Install/upgrade build dependencies into the venv
 echo Installing build dependencies... >> build.log
 "%PYTHON%" -m pip install --upgrade --quiet pip >> build.log 2>&1
-"%PYTHON%" -m pip install --quiet pyinstaller PySide6 pyqtgraph dnspython python-whois requests >> build.log 2>&1
+"%PYTHON%" -m pip install --quiet pyinstaller PySide6 dnspython python-whois requests >> build.log 2>&1
 
 echo.
 echo Building NetPulse.exe ...
@@ -90,9 +90,6 @@ if exist "%DISTPATH%" (
     timeout /t 2 /nobreak > nul
 )
 
-REM Force pyqtgraph to use PySide6 (not PyQt6) during analysis
-set QT_API=PySide6
-set PYQTGRAPH_QT_LIB=PySide6
 
 REM Run from spec file using venv Python (uv CPython, no AppContainer sandbox)
 "%PYTHON%" -m PyInstaller --noconfirm --clean --distpath "%DISTPATH%" --workpath "%WORKPATH%" NetPulse.spec >> build.log 2>&1

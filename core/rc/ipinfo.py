@@ -211,6 +211,17 @@ class IpResearch:
         d = self._cache_get(ip, "cymru", allow_expired=True)
         return str(d.get("asn_name", "")) if d else ""
 
+    def cached_report(self, ip: str) -> IpReport:
+        """What is already known about an address, from the local cache only. Never touches the network."""
+        rep = IpReport(ip=ip, skipped=skip_reason(ip))
+        if rep.skipped:
+            return rep
+        d = self._cache_get(ip, "cymru", allow_expired=True) or {}
+        if d.get("asn"):
+            rep.asn, rep.asn_name, rep.country = int(d["asn"]), str(d.get("asn_name", "")), str(d.get("country", ""))
+        rep.rdns = (self._cache_get(ip, "rdns", allow_expired=True) or {}).get("name")
+        return rep
+
     def clear_cache(self) -> None:
         with self.db.lock:
             self.db.conn.execute("DELETE FROM ip_cache")

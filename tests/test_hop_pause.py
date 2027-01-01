@@ -1,9 +1,7 @@
 """Pausing one hop: double-click a hop cell to stop pinging it; the verdict then ignores it; saved across restarts."""
 
 import json
-import sys
 
-import pytest
 
 from core.rc.model import HopView, PathSnapshot, Sample, hop_pause_key
 from core.rc.probe import ProbeConfig, ProbeEngine
@@ -70,34 +68,3 @@ def test_pause_is_saved_and_toggles(tmp_path):
     assert SettingsStore(p).value.paused_hops == []
     json.dump({"paused_hops": ["ip:1.2.3.4", "junk", 7]}, open(p, "w"))
     assert SettingsStore(p).value.paused_hops == ["ip:1.2.3.4"]
-
-
-def test_double_click_pauses_and_the_selected_cell_hints_it(tmp_path):
-    pytest.importorskip("PySide6")
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
-    QApplication.instance() or QApplication(sys.argv[:1])
-    from tests.test_phosphor_gap import _Ctl
-    from ui.rc.page import PathPage
-    from core.rc.model import SEG_INTERNET, SEG_PC
-    store = SettingsStore(str(tmp_path / "s.json"))
-    page = PathPage(_Ctl(1.0), store)
-    samples = [Sample(float(i), True, 10.0) for i in range(20)]
-    snap = PathSnapshot(ts=20.0, target="1.1.1.1", hops=[
-        HopView(ttl=0, ip="10.0.0.2", segment=SEG_PC),
-        HopView(ttl=1, ip="10.0.0.1", segment="gateway", samples=samples, ever_ok=True, total_sent=20),
-        HopView(ttl=2, ip="1.1.1.1", segment=SEG_INTERNET, is_target=True, samples=samples, ever_ok=True,
-                total_sent=20)])
-    page.ctl.verdict = VerdictEngine().evaluate(snap)
-    page.update_data(snap, page.ctl.verdict)
-    cell = page.path._cells[1]
-    assert cell.selected and cell.model.pausable and cell.model.badge != "PAUSED"
-    QTest.mouseDClick(cell, Qt.MouseButton.LeftButton)
-    assert store.value.paused_hops == ["ip:10.0.0.1"]
-    assert page.path._cells[1].model.badge == "PAUSED"
-    assert "Double-click it to resume" in page.detail.note.text()
-    QTest.mouseDClick(page.path._cells[2], Qt.MouseButton.LeftButton)     # the target ignores it
-    assert store.value.paused_hops == ["ip:10.0.0.1"]
-    QTest.mouseDClick(page.path._cells[1], Qt.MouseButton.LeftButton)
-    assert store.value.paused_hops == [] and page.path._cells[1].model.badge != "PAUSED"

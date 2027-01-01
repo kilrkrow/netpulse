@@ -79,5 +79,7 @@ class RcRuntime:
         cfg = self.ctl.engine.cfg
         cfg.interval_s = s.interval_s
         cfg.dish_lan_ip = s.dish_lan_ip
+        self.ctl.paths.apply_timing()
         if not self.is_sim:
             self.ctl.engine.set_target(s.target)
+            self.ctl.sync_dns_now()

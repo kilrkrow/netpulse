@@ -8,7 +8,7 @@ for (core/rc/actions.py). Clicks, menus, tooltips and arrow keys all go through 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
@@ -188,6 +188,7 @@ class _Canvas(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Paths")
+        self.keyboard = False                   # the focus ring shows once the keyboard is used
 
     def paintEvent(self, _e):
         self.view.paint(self)
@@ -203,6 +204,7 @@ class _Canvas(QWidget):
 
     def mousePressEvent(self, e):
         t = self.view.tile_at(e.position())
+        self.keyboard = False
         if e.button() == Qt.MouseButton.LeftButton:
             self.view.pressed = t.key if t else None
             if t is not None:
@@ -223,6 +225,7 @@ class _Canvas(QWidget):
             self.view.toggle_paused.emit(t.key)
 
     def keyPressEvent(self, e):
+        self.keyboard = True
         if not self.view.key(e):
             super().keyPressEvent(e)
 
@@ -250,7 +253,7 @@ class PathView(QScrollArea):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(TOP + TILE_H + 24)
+        self.setMinimumHeight(200)
         self.canvas = _Canvas(self)
         self.setWidget(self.canvas)
         self.tiles: List[Tile] = []
@@ -266,6 +269,7 @@ class PathView(QScrollArea):
         self._selected = ""
         self._picked = False                    # the user chose something: stop following the verdict
         self._interval = 1.0
+        self.show_ports = False
 
     # ------------------------------------------------------------------ data
     def update_data(self, snap: PathSnapshot, verdict: Verdict, interval_s: float = 1.0) -> None:
@@ -650,7 +654,7 @@ class PathView(QScrollArea):
         p.drawRect(r)
         if sel and t.kind != "head":
             p.drawRect(r.adjusted(2, 2, -2, -2))
-        if sel and self.canvas.hasFocus():
+        if sel and self.canvas.keyboard and self.canvas.hasFocus():
             p.setPen(QPen(QColor(theme.TEXT), 1, Qt.PenStyle.DotLine))
             p.drawRect(r.adjusted(4, 4, -4, -4))
         return sel
@@ -731,7 +735,7 @@ class PathView(QScrollArea):
         if t.group:
             hint = "click to expand"
         elif t.key == self._selected and m.pausable:
-            hint = "double-click to resume" if hop.paused else "double-click to pause"
+            hint = "2x click: resume" if hop.paused else "2x click: pause"
         elif hop.paused:
             hint = "not pinged"
         elif handoff:
@@ -770,7 +774,10 @@ class PathView(QScrollArea):
             sub = row.ip
         elif row.origin == ORIGIN_PROGRAM and row.program:
             sub = f"server, {row.ip or row.host}"
-        ports = f"  {row.ports[0]}" + (f" +{len(row.ports) - 1}" if len(row.ports) > 1 else "") if row.ports else ""
+        ports = ""
+        if row.ports and self.show_ports:           # the address and a port only fit without the word "server"
+            sub = row.ip or row.host
+            ports = f"  {row.ports[0]}" + (f" +{len(row.ports) - 1}" if len(row.ports) > 1 else "")
         if row.traced:
             self._text(p, QRectF(x, r.top() + 8, w, 18), row.name, name, ncol)
             self._text(p, QRectF(x, r.top() + 27, w, 15), sub + ports, theme.mono(8.5), theme.DIM)

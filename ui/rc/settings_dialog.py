@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
-                               QVBoxLayout, QWidget)
+                               QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from core.location import (CUSTOM_FIELD_LABELS, CUSTOM_FIELDS, LITE_SIGNUP_URL, SECRET_CUSTOM, SECRET_IO_KEY,
                            SOURCE_CUSTOM, SOURCE_IO, SOURCE_LITE, SOURCES, attribution_for, lite_file_warning,
@@ -19,15 +20,24 @@ from ui.rc import theme
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings_store, on_applied=None, parent=None, secrets=None):
+    def __init__(self, settings_store, on_applied=None, parent=None, secrets=None, on_alerts=None, programs=None):
         super().__init__(parent)
         self.store = settings_store
         self.secrets = secrets if secrets is not None else KeyringSecretStore()
         self.on_applied = on_applied
+        self.programs = programs                    # core.rc.progwatch.ProgramWatcher, or None
         self.setWindowTitle("NetPulse Settings")
         self.setMinimumWidth(480)
         s = settings_store.value
-        lay = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 10)
+        self._body = QWidget()
+        lay = QVBoxLayout(self._body)
+        self._scroll = QScrollArea()                # the settings scroll on a small screen; Save stays in view
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidget(self._body)
+        outer.addWidget(self._scroll, 1)
         form = QFormLayout()
         self.target = QLineEdit(s.target)
         self.target.setPlaceholderText("1.1.1.1")
@@ -50,6 +60,10 @@ class SettingsDialog(QDialog):
         self.notify = QCheckBox("Show a notification when an outage starts or ends")
         self.notify.setChecked(s.notifications)
         form.addRow("", self.notify)
+        if on_alerts is not None:
+            self.alerts_btn = QPushButton("Alert rules...")
+            self.alerts_btn.clicked.connect(lambda: on_alerts(self))
+            form.addRow("Alerts", self.alerts_btn)
         self.lookups = QCheckBox("Allow IP lookups (sends public addresses to Team Cymru, RDAP, DNS "
                                  "and the location source below)")
         self.lookups.setChecked(s.lookups_allowed)
@@ -58,7 +72,29 @@ class SettingsDialog(QDialog):
         self.autoid.setChecked(s.auto_identify_hops)
         form.addRow("", self.autoid)
         self._build_location(form, s)
-        form.addRow(self._section("MONITOR TAB: NEW PING SESSIONS"))
+        form.addRow(self._section("PATHS"))
+        self.watch_dns = QCheckBox("Watch this PC's DNS servers")
+        self.watch_dns.setChecked(s.watch_dns)
+        form.addRow("", self.watch_dns)
+        self.watch_handoff = QCheckBox("Mark the hop where my provider hands traffic over (needs lookups)")
+        self.watch_handoff.setChecked(s.watch_handoff)
+        form.addRow("", self.watch_handoff)
+        self.show_ports = QCheckBox("Show remote ports on program rows")
+        self.show_ports.setChecked(s.show_ports)
+        form.addRow("", self.show_ports)
+        self.prog_list = QComboBox()
+        self.prog_stop = QPushButton("Stop watching")
+        self.prog_stop.clicked.connect(self._stop_program)
+        pw = QWidget()
+        pw.setObjectName("progRow")
+        pw.setStyleSheet("QWidget#progRow { background: transparent; }")
+        ph = QHBoxLayout(pw)
+        ph.setContentsMargins(0, 0, 0, 0)
+        ph.addWidget(self.prog_list, 1)
+        ph.addWidget(self.prog_stop)
+        form.addRow("Watched programs", pw)
+        self._fill_programs()
+        form.addRow(self._section("PINGS AND GRAPH"))
         self.ping_interval = self._spin(PING_INTERVAL_MS, s.ping_interval_ms, " ms")
         form.addRow("Interval", self.ping_interval)
         self.ping_timeout = self._spin(PING_TIMEOUT_MS, s.ping_timeout_ms, " ms")
@@ -82,7 +118,27 @@ class SettingsDialog(QDialog):
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         box.accepted.connect(self._save)
         box.rejected.connect(self.reject)
-        lay.addWidget(box)
+        holder = QHBoxLayout()
+        holder.setContentsMargins(11, 0, 11, 0)
+        holder.addWidget(box)
+        outer.addLayout(holder)
+        self._box = box
+        self._fit()
+
+    def _fill_programs(self) -> None:
+        self.prog_list.clear()
+        names = self.programs.programs() if self.programs is not None else []
+        for n in names:
+            self.prog_list.addItem(n, n)
+        if not names:
+            self.prog_list.addItem("(none)", None)
+        self.prog_stop.setEnabled(bool(names))
+
+    def _stop_program(self) -> None:
+        p = self.prog_list.currentData()
+        if p:
+            self.programs.forget(p)
+            self._fill_programs()
 
     # ------------------------------------------------------------------ location source
     @staticmethod
@@ -132,7 +188,7 @@ class SettingsDialog(QDialog):
 
     def _build_location(self, form: QFormLayout, s) -> None:
         self._row_gap = 6                           # the 29 px rows of this dialog sit 35 px apart
-        form.addRow(self._section("LOCATION (DOSSIER)"))
+        form.addRow(self._section("LOCATION LOOKUPS"))
         self.loc_source = QComboBox()
         for sid, label in SOURCES:
             self.loc_source.addItem(label, sid)
@@ -290,7 +346,10 @@ class SettingsDialog(QDialog):
 
     def _fit(self) -> None:
         """Resize to the content (adjustSize caps at 2/3 of the screen and would squeeze the rows)."""
-        hint = self.sizeHint()
+        hint = self._body.sizeHint()
+        hint.setHeight(self._body.layout().totalHeightForWidth(max(self.width(), hint.width()))
+                       if self._body.layout().hasHeightForWidth() else hint.height())
+        hint.setHeight(hint.height() + self._box.sizeHint().height() + 24)
         scr = self.screen().availableGeometry() if self.screen() else None
         h = min(hint.height(), scr.height() - 40) if scr else hint.height()
         self.resize(max(self.width(), hint.width()), h)
@@ -380,6 +439,8 @@ class SettingsDialog(QDialog):
         if s.lookups_allowed:
             s.lookups_notice_seen = True
         s.auto_identify_hops = self.autoid.isChecked()
+        s.watch_dns, s.watch_handoff = self.watch_dns.isChecked(), self.watch_handoff.isChecked()
+        s.show_ports = self.show_ports.isChecked()
         s.ping_interval_ms = int(self.ping_interval.value())
         s.ping_timeout_ms = int(self.ping_timeout.value())
         s.graph_points = int(self.graph_points.value())

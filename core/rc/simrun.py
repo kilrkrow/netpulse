@@ -8,7 +8,7 @@ from core.rc.controller import RcController
 from core.rc.conns import SimConnSource
 from core.rc.db import Database
 from core.rc.settings import SettingsStore
-from core.rc.sim import (SIM_OWNERS, SIM_RDNS, SIM_ROWS, SIM_TARGET, Scenario, SimClock, SimProber, sim_resolve,
+from core.rc.sim import (SIM_GATEWAY, SIM_OWNERS, SIM_RDNS, SIM_ROWS, SIM_TARGET, Scenario, SimClock, SimProber, sim_resolve,
                          sim_route, sim_world_route)
 
 
@@ -27,6 +27,7 @@ def build_sim_controller(scenario: Scenario, settings: SettingsStore, db: Databa
             ctl.paths.add(host, name, origin, traced=traced or bool(program and scenario.name != "game-loss"),
                           program=program, ports=ports)
     ctl.programs.source = SimConnSource(clock.time)
+    ctl._dns_servers = ["9.9.9.9"] if scenario.world else [SIM_GATEWAY]
     ctl.sim_clock = clock
     # Fast-forward: one engine cycle per simulated second, no sleeping.
     on_update, ctl.on_update = ctl.on_update, None

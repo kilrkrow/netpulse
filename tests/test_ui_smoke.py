@@ -21,6 +21,9 @@ EXPECTED = {
     "dish-outage": "Dish is down",
     "internet-outage": "Internet side is down",
     "cant-tell": "Can't tell which segment is down",
+    "game-loss": "Ember Reach's server is losing packets. Your connection is fine.",
+    "starlink-drop": "Dish is down: your router is fine, the Starlink link is not",
+    "many-paths": "Network is healthy",
 }
 
 TRAY_LABELS = ["Show NetPulse", "Copy report", "Start with Windows", "Add to Start menu", "Settings...",

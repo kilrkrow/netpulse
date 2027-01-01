@@ -70,7 +70,7 @@ VERBS: List[Verb] = [
     # ---- row
     Verb("toggle_hops", lambda o: "Hide hops" if o.row.traced else "Show hops", "Show every signpost on this road",
          (ROW,), enabled=_mine, button="Show hops"),
-    Verb("lookup_host", _t("Look up host"), "Who looks after this place?", (ROW,), lambda o: bool(o.row.ip or o.row.host),
+    Verb("lookup_host", _t("Look up host"), "Who looks after this road?", (ROW,), lambda o: bool(o.row.ip or o.row.host),
          hint="DNS, WHOIS", button="Full lookup"),
     Verb("connections", _t("Show connections and ports"), "What is talking to it?", (ROW,),
          lambda o: bool(o.row.program), button="Show ports"),
@@ -79,8 +79,9 @@ VERBS: List[Verb] = [
     Verb("copy_trace", _t("Copy as traceroute text"), "Copy details for support", (ROW,), lambda o: bool(o.row.ip),
          group=1, button="Copy as traceroute text"),
     Verb("export", _t("Export CSV"), "Save the measurements", (ROW,), group=1, button="Export CSV"),
-    Verb("alert", lambda o: "Alert me about this path" if o.kind == ROW else "Alert me about this hop",
-         "Tell me when it changes", (ROW, HOP), lambda o: o.kind == ROW or (_router(o) and bool(o.ip)), group=2,
+    Verb("alert", lambda o: {ROW: "Alert me about this path", HOP: "Alert me about this hop"}.get(
+         o.kind, "Alert me about this stretch"), "Tell me when it changes", (ROW, HOP, SEGMENT),
+         lambda o: o.kind == ROW or any(h.ip and not h.is_target for h in o.hops), group=2,
          button="Alert me"),
     Verb("pause_row", lambda o: "Resume row" if o.row.paused else "Pause row", "Stop sending cars here", (ROW,),
          enabled=_mine, group=2, button="Pause row"),

@@ -108,3 +108,12 @@ def download_icon() -> QIcon:
 
 def share_icon() -> QIcon:
     return _icon(_draw_share)
+
+
+def _draw_search(p: QPainter, s: float) -> None:
+    p.drawEllipse(QPointF(0.42 * s, 0.42 * s), 0.27 * s, 0.27 * s)
+    p.drawLine(QPointF(0.62 * s, 0.62 * s), QPointF(0.88 * s, 0.88 * s))
+
+
+def search_icon() -> QIcon:
+    return _icon(_draw_search)

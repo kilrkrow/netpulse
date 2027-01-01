@@ -79,12 +79,13 @@ def routable(ip: str) -> bool:
 
 
 def group_servers(conns: Iterable[Conn]) -> List[Server]:
-    """One entry per remote address, the longest-lived first."""
+    """One entry per remote address: game and call traffic first, then the longest-lived."""
     by_ip: Dict[str, Server] = {}
     for c in dict.fromkeys(conns):
         if routable(c.ip):
             by_ip.setdefault(c.ip, Server(c.ip)).conns.append(c)
-    return sorted(by_ip.values(), key=lambda s: (s.opened_ts is None, s.opened_ts or 0.0, s.ip))
+    return sorted(by_ip.values(), key=lambda s: (not any(c.proto == "UDP" for c in s.conns), s.opened_ts is None,
+                                                 s.opened_ts or 0.0, s.ip))
 
 
 def same_program(a: str, b: str) -> bool:
