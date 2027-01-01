@@ -29,8 +29,8 @@ def _snap(*hops):
 
 def _labels(settings: RcSettings, snap, names=None):
     names = names or {"206.224.69.168": "SPACEX-STARLINK, US", "68.85.1.1": "COMCAST-7922, US"}
-    fake = SimpleNamespace(settings=SimpleNamespace(value=settings), _owner_names={},
-                           research=SimpleNamespace(cached_asn_name=lambda ip: names.get(ip, "")))
+    fake = SimpleNamespace(settings=SimpleNamespace(value=settings), _owner_names={}, facts=None,
+                           owner_name=lambda ip: names.get(ip, ""), research=SimpleNamespace(cached_asn_name=lambda ip: names.get(ip, "")))
     return RcController.segment_labels(fake, snap)
 
 

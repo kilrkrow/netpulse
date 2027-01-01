@@ -2,7 +2,7 @@
 
 import uuid
 import datetime
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Optional, List, Callable
 
 from PySide6.QtCore import QObject, Signal
@@ -31,6 +31,24 @@ class AlertRule:
     cooldown_sec: int = 30
     id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
     last_triggered: Optional[datetime.datetime] = None
+    target: str = ""             # "row:<id>" or "hop:<address>"; empty = every destination you added
+    target_name: str = ""
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.pop("last_triggered")
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Optional["AlertRule"]:
+        """A rule from the settings file, or None when it makes no sense."""
+        known = {f.name for f in fields(cls)} - {"last_triggered"}
+        try:
+            r = cls(**{k: v for k, v in d.items() if k in known})
+            r.threshold, r.cooldown_sec = float(r.threshold), int(r.cooldown_sec)
+        except (TypeError, ValueError):
+            return None
+        return r if r.metric in METRICS and r.operator in OPERATORS else None
 
 
 @dataclass
@@ -43,6 +61,20 @@ class AlertEvent:
     operator: str
     message: str
     host: str = ""
+    target: str = ""
+
+
+@dataclass
+class AlertStats:
+    """The figures rules are checked against, from one destination's recent probes."""
+
+    last_rtt: Optional[float] = None
+    rtt_avg: Optional[float] = None
+    rtt_min: Optional[float] = None
+    rtt_max: Optional[float] = None
+    jitter: Optional[float] = None
+    rtt_stddev: Optional[float] = None
+    loss_pct: Optional[float] = None
 
 
 def _evaluate(value: float, op: str, threshold: float) -> bool:
@@ -55,13 +87,14 @@ def _evaluate(value: float, op: str, threshold: float) -> bool:
 
 
 class AlertManager(QObject):
-    """Checks PingStats against rules and fires notifications."""
+    """Checks a destination's figures against the rules and fires notifications."""
 
     alert_triggered = Signal(object)   # AlertEvent
     log_updated = Signal()
 
     def __init__(self):
         super().__init__()
+        self._fired: dict = {}            # (rule id, target) -> when it last fired
         self.rules: List[AlertRule] = self._default_rules()
         self.log: List[AlertEvent] = []
         self._notify_callback: Optional[Callable[[str, str], None]] = None
@@ -70,13 +103,26 @@ class AlertManager(QObject):
         """cb(title, message) - e.g., show a system tray balloon."""
         self._notify_callback = cb
 
-    def check(self, stats, host: str = "") -> List[AlertEvent]:
-        """Called on every PingStats update. Returns any new alerts."""
+    def load(self, dicts: List[dict]) -> None:
+        self.rules = [r for r in (AlertRule.from_dict(d) for d in dicts) if r is not None]
+
+    def dump(self) -> List[dict]:
+        return [r.to_dict() for r in self.rules]
+
+    def active_targets(self, now: Optional[datetime.datetime] = None) -> set:
+        """Targets whose alert fired recently: they carry a badge in the path."""
+        now = now or datetime.datetime.now()
+        by_id = {r.id: r for r in self.rules}
+        return {t for (rid, t), ts in self._fired.items()
+                if rid in by_id and (now - ts).total_seconds() < max(30, by_id[rid].cooldown_sec)}
+
+    def check(self, stats, host: str = "", target: str = "", general: bool = True) -> List[AlertEvent]:
+        """Check one destination. `general`: rules without a target apply to it as well. Returns any new alerts."""
         now = datetime.datetime.now()
         fired: List[AlertEvent] = []
 
         for rule in self.rules:
-            if not rule.enabled:
+            if not rule.enabled or (rule.target != target if rule.target else not general):
                 continue
             value = getattr(stats, rule.metric, None)
             if value is None:
@@ -86,12 +132,14 @@ class AlertManager(QObject):
                 continue
 
             # Cooldown check
-            if rule.last_triggered:
-                elapsed = (now - rule.last_triggered).total_seconds()
+            fired_ts = self._fired.get((rule.id, target))
+            if fired_ts:
+                elapsed = (now - fired_ts).total_seconds()
                 if elapsed < rule.cooldown_sec:
                     continue
 
             rule.last_triggered = now
+            self._fired[(rule.id, target)] = now
             metric_label, unit = METRICS.get(rule.metric, (rule.metric, ''))
             host_prefix = f"[{host}] " if host else ""
             msg = (
@@ -107,8 +155,10 @@ class AlertManager(QObject):
                 operator=rule.operator,
                 message=msg,
                 host=host,
+                target=target,
             )
             self.log.append(event)
+            del self.log[:-500]
             fired.append(event)
             self.alert_triggered.emit(event)
             self.log_updated.emit()

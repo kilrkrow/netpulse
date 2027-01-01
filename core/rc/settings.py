@@ -6,13 +6,15 @@ import json
 import os
 import threading
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from core.location import CUSTOM_FIELDS, SOURCE_IDS, SOURCE_OFF
 from core.rc.model import DISH_LABEL_MAX, SEGMENTS
 
 
-# Monitor tab ping defaults (were the Interval / Timeout / Graph bar): (min, max, default)
+VIEWS = ("technical", "compact", "simple")
+
+# Ping-only rows: (min, max, default)
 PING_INTERVAL_MS = (100, 60000, 1000)
 PING_TIMEOUT_MS = (200, 10000, 2000)
 GRAPH_POINTS = (30, 3600, 300)
@@ -30,7 +32,7 @@ class RcSettings:
     dish_lan_ip: str = "192.168.100.1"
     paused_hops: List[str] = field(default_factory=list)   # "ip:1.2.3.4" / "ttl:3": hops not pinged
     dish_label: str = ""                # ribbon name for the dish segment; empty = from the hop owner (ASN), else DISH
-    ping_interval_ms: int = PING_INTERVAL_MS[2]     # Monitor tab: defaults for new ping sessions
+    ping_interval_ms: int = PING_INTERVAL_MS[2]     # how ping-only rows are probed
     ping_timeout_ms: int = PING_TIMEOUT_MS[2]
     graph_points: int = GRAPH_POINTS[2]
     location_source: str = SOURCE_OFF   # Dossier location source (core/location.py); Off until the user picks one
@@ -39,6 +41,15 @@ class RcSettings:
     location_custom_url: str = ""       # https:// only, with an {ip} placeholder
     location_custom_header: str = ""    # optional header name; its value lives in the OS secure store
     location_custom_map: Dict[str, str] = field(default_factory=dict)   # GeoInfo field -> dotted JSON path
+    rows: List[Dict[str, Any]] = field(default_factory=list)    # destinations the user added: host, name, traced, paused
+    watch_dns: bool = True              # watch this PC's DNS servers as rows
+    watch_handoff: bool = True          # mark where the provider hands traffic to the internet
+    view: str = VIEWS[0]
+    recent: List[str] = field(default_factory=list)             # last entries of the + Add box
+    alert_rules: List[Dict[str, Any]] = field(default_factory=list)
+    alert_rules_saved: bool = False     # False = the built-in rules apply
+    programs: List[Dict[str, Any]] = field(default_factory=list)    # watched programs: program, skip (addresses)
+    show_ports: bool = False            # remote ports on the rows of watched programs
 
 
 class SettingsStore:
@@ -71,6 +82,13 @@ class SettingsStore:
                 s.location_source = SOURCE_OFF
             s.location_custom_map = {k: v for k, v in s.location_custom_map.items()
                                      if k in CUSTOM_FIELDS and isinstance(v, str)}
+            s.rows = [r for r in s.rows if isinstance(r, dict) and isinstance(r.get("host"), str) and r["host"].strip()]
+            s.recent = [x for x in s.recent if isinstance(x, str)][:15]
+            s.alert_rules = [r for r in s.alert_rules if isinstance(r, dict)]
+            s.programs = [p for p in s.programs if isinstance(p, dict) and isinstance(p.get("program"), str)
+                          and isinstance(p.get("skip", []), list)]
+            if s.view not in VIEWS:
+                s.view = VIEWS[0]
             self.value = s
 
     def save(self) -> None:

@@ -165,6 +165,15 @@ class PathSnapshot:
     side_probes: Dict[str, HopView] = field(default_factory=dict)  # e.g. "dish-lan"
     started_ts: float = 0.0
     segment_labels: Dict[str, str] = field(default_factory=dict)  # display names that replace SEGMENT_NAMES
+    rows: List["RowView"] = field(default_factory=list)   # every destination, the main path first (core/rc/multipath.py)
+    trunk: int = 0                            # hops 1..trunk are shared by the traced paths and drawn once
+    handoff_ttl: Optional[int] = None         # first hop owned by someone other than your provider, when known
+
+    def row(self, row_id: str) -> Optional["RowView"]:
+        for r in self.rows:
+            if r.id == row_id:
+                return r
+        return None
 
     def segment_name(self, seg: str) -> str:
         """Ribbon / menu name for a segment: the user's or ASN-derived label when set, else the built-in one."""
@@ -178,6 +187,41 @@ class PathSnapshot:
             if h.ttl == ttl:
                 return h
         return None
+
+
+ROW_MAIN = "main"                 # id of the row for the probe target in Settings
+
+ORIGIN_MAIN = "main"              # the path the connection is judged by
+ORIGIN_USER = "user"              # added in the + Add box
+ORIGIN_DNS = "dns"                # this PC's DNS server, watched by default
+ORIGIN_PROGRAM = "program"        # a server a watched program talks to
+
+
+@dataclass
+class RowView:
+    """One destination as the UI and the cross-path verdict see it (a frozen copy of engine state)."""
+
+    id: str
+    host: str                         # what the user typed: a name or an address
+    name: str                         # display name
+    ip: Optional[str]                 # resolved address, when known
+    origin: str = ORIGIN_USER
+    traced: bool = False
+    auto_traced: bool = False         # promoted by NetPulse because it started failing
+    paused: bool = False
+    local: bool = False               # on this network: says nothing about the internet link
+    program: str = ""
+    ports: List[str] = field(default_factory=list)        # "443 TCP"
+    hops: List[HopView] = field(default_factory=list)     # traced: every router hop and the target, ttl 1..
+    target: Optional[HopView] = None  # end-to-end samples
+    shared: int = 0                   # hops this path has in common with the main path
+    fault_ttl: Optional[int] = None   # first hop its own trouble is attributed to
+    cut_ttl: Optional[int] = None     # hops past this one are cut off by a confirmed break, not judged
+    error: str = ""                   # why it cannot be pinged, e.g. a name that does not resolve
+
+    @property
+    def mapped(self) -> bool:
+        return self.traced and len(self.hops) > 1
 
 
 # ---------------------------------------------------------------- evidence / verdict
@@ -241,6 +285,9 @@ class Verdict:
     ts: float
     since_ts: Optional[float] = None
     disconnect: bool = False
+    row_id: Optional[str] = None      # the destination the trouble belongs to; None = your own connection
+    compared: int = 1                 # how many paths the conclusion rests on
+    cut_ttl: Optional[int] = None     # confirmed break at this shared hop: everything past it is cut off
 
     @property
     def is_cant_tell(self) -> bool:

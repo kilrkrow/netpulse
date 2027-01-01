@@ -74,6 +74,7 @@ class ProbeEngine:
         asn_fn: Callable[[str], Optional[int]] = lambda ip: None,
         paused_fn: Callable[[], Iterable[str]] = lambda: (),
         on_snapshot: Optional[Callable[[PathSnapshot], None]] = None,
+        skip_fn: Callable[[int], bool] = lambda ttl: False,
     ):
         self.prober = prober
         self.cfg = config or ProbeConfig()
@@ -83,6 +84,7 @@ class ProbeEngine:
         self.asn_fn = asn_fn
         self.paused_fn = paused_fn
         self.on_snapshot = on_snapshot
+        self.skip_fn = skip_fn            # hops another path already probes (the shared trunk)
 
         self._lock = threading.RLock()
         self._tracks: Dict[int, _Track] = {}
@@ -96,6 +98,7 @@ class ProbeEngine:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._paused = False
+        self._seed: List[Sample] = []     # end-to-end history handed over when a ping-only row starts tracing
         self.last_discovery_error = ""
 
     # ------------------------------------------------------------------ lifecycle
@@ -123,6 +126,15 @@ class ProbeEngine:
             if target != self.cfg.target:
                 self.cfg.target = target
                 self._reset()
+
+    def seed_target(self, samples: Iterable[Sample]) -> None:
+        """Start the target's history with samples collected before this path was traced."""
+        self._seed = list(samples)
+
+    def target_samples(self) -> List[Sample]:
+        with self._lock:
+            t = self._target_track()
+            return list(t.samples) if t else list(self._seed)
 
     @property
     def running(self) -> bool:
@@ -276,7 +288,15 @@ class ProbeEngine:
         old = self._tracks.get(ttl)
         if old and old.mode == mode and old.is_target == is_target and old.probe_ip == probe_ip:
             return old
-        return _Track(ttl, mode, probe_ip, self.cfg.history, is_target)
+        new = _Track(ttl, mode, probe_ip, self.cfg.history, is_target)
+        if is_target:                     # the path got longer or shorter: the end-to-end history still holds
+            prev = self._target_track()
+            keep = list(prev.samples) if prev is not None and prev.probe_ip == probe_ip else self._seed
+            new.samples.extend(keep)
+            new.ever_ok = any(s.ok for s in keep)
+            new.total_sent = prev.total_sent if prev is not None and keep else len(keep)
+            self._seed = []
+        return new
 
     # ------------------------------------------------------------------ probing
     def _is_paused(self, t: _Track, paused) -> bool:
@@ -286,7 +306,9 @@ class ProbeEngine:
     def _probe_all(self, now: float) -> None:
         paused = set(self.paused_fn())
         with self._lock:
-            tracks = [t for t in self._tracks.values() if not self._is_paused(t, paused)] + list(self._side.values())
+            tracks = [t for t in self._tracks.values()
+                      if not self._is_paused(t, paused) and (t.is_target or not self.skip_fn(t.ttl))]
+            tracks += list(self._side.values())
         if not tracks:
             return
 

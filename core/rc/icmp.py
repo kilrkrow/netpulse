@@ -92,6 +92,28 @@ if sys.platform == "win32":
         ctypes.POINTER(_IP_OPTION_INFORMATION), ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
     ]
     _INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+    class _SOCKADDR_IN6(ctypes.Structure):
+        _fields_ = [("sin6_family", ctypes.c_ushort), ("sin6_port", ctypes.c_ushort), ("sin6_flowinfo", ctypes.c_uint32),
+                    ("sin6_addr", ctypes.c_ubyte * 16), ("sin6_scope_id", ctypes.c_uint32)]
+
+    class _IPV6_ADDRESS_EX(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("sin6_port", ctypes.c_ushort), ("sin6_flowinfo", ctypes.c_uint32),
+                    ("sin6_addr", ctypes.c_ubyte * 16), ("sin6_scope_id", ctypes.c_uint32)]
+
+    class _ICMPV6_ECHO_REPLY(ctypes.Structure):
+        _fields_ = [("Address", _IPV6_ADDRESS_EX), ("Status", ctypes.c_uint32), ("RoundTripTime", ctypes.c_uint32)]
+
+    _iphlp.Icmp6CreateFile.restype = wintypes.HANDLE
+    _iphlp.Icmp6CreateFile.argtypes = []
+    _iphlp.Icmp6SendEcho2.restype = wintypes.DWORD
+    _iphlp.Icmp6SendEcho2.argtypes = [
+        wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_SOCKADDR_IN6),
+        ctypes.POINTER(_SOCKADDR_IN6), ctypes.c_void_p, wintypes.WORD, ctypes.POINTER(_IP_OPTION_INFORMATION),
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+    ]
+    _AF_INET6 = 23
 else:  # pragma: no cover - the module still imports on other platforms for unit tests
     _iphlp = None
     _INVALID_HANDLE = None
@@ -132,9 +154,44 @@ class IcmpProber:
         if h is not None:
             _iphlp.IcmpCloseHandle(h)
             self._local.h = None
+        h6 = getattr(self._local, "h6", None)
+        if h6 is not None:
+            _iphlp.IcmpCloseHandle(h6)
+            self._local.h6 = None
+
+    def _echo6(self, dest_ip: str, ttl: int, timeout_ms: int) -> EchoResult:
+        """End-to-end echo over IPv6 (https://learn.microsoft.com/windows/win32/api/icmpapi/nf-icmpapi-icmp6sendecho2)."""
+        h = getattr(self._local, "h6", None)
+        if h is None:
+            h = _iphlp.Icmp6CreateFile()
+            if h is None or h == _INVALID_HANDLE:
+                raise IcmpUnavailable(f"Icmp6CreateFile failed (error {ctypes.get_last_error()})")
+            self._local.h6 = h
+        src = _SOCKADDR_IN6(sin6_family=_AF_INET6)
+        dst = _SOCKADDR_IN6(sin6_family=_AF_INET6)
+        dst.sin6_addr[:] = socket.inet_pton(socket.AF_INET6, dest_ip)
+        opt = _IP_OPTION_INFORMATION(Ttl=max(1, min(255, ttl)), Tos=0, Flags=0, OptionsSize=0, OptionsData=None)
+        size = ctypes.sizeof(_ICMPV6_ECHO_REPLY) + len(self.PAYLOAD) + 8 + 64
+        buf = ctypes.create_string_buffer(size)
+        t0 = time.perf_counter()
+        n = _iphlp.Icmp6SendEcho2(h, None, None, None, ctypes.byref(src), ctypes.byref(dst), self.PAYLOAD,
+                                  len(self.PAYLOAD), ctypes.byref(opt), buf, size, int(timeout_ms))
+        elapsed = (time.perf_counter() - t0) * 1000.0
+        if n == 0:
+            err = ctypes.get_last_error()
+            return EchoResult(False, False, None, None, _STATUS_TEXT.get(err, f"error-{err}"), err)
+        reply = ctypes.cast(buf, ctypes.POINTER(_ICMPV6_ECHO_REPLY)).contents
+        code, reported = int(reply.Status), float(reply.RoundTripTime)
+        # the address words come back in network order, so the bytes read as they stand
+        addr = socket.inet_ntop(socket.AF_INET6, bytes(reply.Address.sin6_addr))
+        rtt = elapsed if (elapsed >= reported and elapsed - reported < 1.5) else max(reported, 0.0)
+        ok = code in (IP_SUCCESS, IP_TTL_EXPIRED_TRANSIT)
+        return EchoResult(ok, code == IP_SUCCESS, rtt, addr, _STATUS_TEXT.get(code, f"status-{code}"), code)
 
     def echo(self, dest_ip: str, ttl: int = 64, timeout_ms: int = 1000) -> EchoResult:
         """Send one echo request to dest_ip with the given TTL."""
+        if ":" in dest_ip:
+            return self._echo6(dest_ip, ttl, timeout_ms)
         h, buf = self._handle()
         opt = _IP_OPTION_INFORMATION(Ttl=max(1, min(255, ttl)), Tos=0, Flags=0, OptionsSize=0, OptionsData=None)
         t0 = time.perf_counter()

@@ -99,6 +99,38 @@ def paint_vfd(p: QPainter, x: float, y: float, w: float, h: float, value: Option
             p.fillRect(r, dim)
 
 
+def paint_spark(p: QPainter, r: QRectF, color: str, pts, now: float, interval_s: float = 1.0,
+                window_s: float = 60.0) -> None:
+    """A small history trace drawn straight onto another widget: grid, 1 px line, loss ticks, newest point."""
+    p.setPen(QPen(QColor(theme.GRID), 1))
+    for i in range(7):
+        x = round(r.left() + r.width() * i / 6) + 0.5
+        p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+    p.drawRect(QRectF(round(r.left()) + 0.5, round(r.top()) + 0.5, r.width() - 1, r.height() - 1))
+    t0 = now - window_s
+    pts = [(t, v) for t, v in pts if t >= t0]
+    vals = sorted(v for _t, v in pts if v is not None)
+    top = nice_ceiling(vals[min(len(vals) - 1, int(len(vals) * 0.98))] * 1.3) if vals else 10.0
+    floor = r.bottom() - 7
+    tick = QColor(theme.FAIL)
+    tick.setAlphaF(0.75)
+    gap = trace_break_gap(interval_s)
+    last = None
+    for t, v in pts:
+        x = r.left() + (min(t, now) - t0) / window_s * (r.width() - 3)
+        if v is None:
+            p.setPen(QPen(tick, 1))
+            p.drawLine(QPointF(round(x) + 0.5, r.bottom() - 5), QPointF(round(x) + 0.5, r.bottom()))
+            continue
+        y = floor - min(v, top) / top * (floor - r.top() - 2)
+        if last is not None and t - last[2] <= gap:
+            p.setPen(QPen(QColor(color), 1))
+            p.drawLine(QPointF(last[0], last[1]), QPointF(x, y))
+        last = (x, y, t)
+    if last is not None and now - last[2] <= gap:
+        p.fillRect(QRectF(last[0] - 1, last[1] - 2, 4, 4), QColor(color).lighter(130))
+
+
 class VfdMeter(QWidget):
     """Horizontal run of discrete cells. Lit cells carry a bright filament and a small bloom; unlit cells
     are the same hue at very low luminance so the full scale stays visible. The gap between cells is about
