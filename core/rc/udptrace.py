@@ -80,6 +80,10 @@ class UdpTable:
             return [Conn(pid, ip, port, "UDP", lport, first) for (pid, ip, port, lport), (first, last) in
                     self._seen.items() if now - last <= STALE_S]
 
+    def programs_heard(self) -> int:
+        """How many processes sent or received UDP lately: proof that the trace works when one of them is quiet."""
+        return len({c.pid for c in self.conns()})
+
 
 class TraceError(RuntimeError):
     pass

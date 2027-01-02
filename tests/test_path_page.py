@@ -204,9 +204,22 @@ def test_the_helper_pipe_carries_servers(app):
     sock.flush()
     spin(50)
     assert [(c.ip, c.port) for c in h.conns()] == [("203.0.113.50", 27015)]
+    assert h.live and h.note() == "On. It sees UDP traffic of 1 program right now."
     sock.abort()
     spin(50)
-    assert h.state == FAILED
+    assert h.state == FAILED and not h.live and "stopped" in h.note()
+
+
+def test_a_helper_that_dies_later_is_reported(app, tmp_path, monkeypatch):
+    from ui.rc.dialogs import AddProgramDialog
+    with running(tmp_path, monkeypatch, "many-paths") as (rt, win, page):
+        src = rt.ctl.programs.source
+        src.udp = win._udp
+        win._udp._fail("The helper stopped, so only TCP servers are shown.")
+        assert src.udp is None and "only TCP" in page.verdict.hint.text()
+        d = AddProgramDialog(rt.ctl, rt.settings, win._udp, "SoloQuest.exe", page)
+        assert not d.with_udp.isChecked()
+        d.deleteLater()
 
 
 def test_settings_offer_the_path_options(app, tmp_path, monkeypatch):
@@ -215,3 +228,43 @@ def test_settings_offer_the_path_options(app, tmp_path, monkeypatch):
         texts = [c.text() for c in d.findChildren(QCheckBox)]
         assert any("DNS servers" in t for t in texts) and any("hands traffic over" in t for t in texts)
         d.reject()
+
+
+def test_finding_a_program_by_typing(app, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from ui.rc.dialogs import AddProgramDialog
+    with running(tmp_path, monkeypatch, "many-paths") as (rt, win, page):
+        d = AddProgramDialog(rt.ctl, rt.settings, win._udp, "", page)
+        d.show()
+        spin(50)
+        assert d.browse.isVisible() and not d.chosen_box.isVisible()
+        assert d.picker.viewport().height() > 400, "the list gets the whole window"
+        assert d.picker.rowCount() == 5 and not d.ok.isEnabled()
+        d.edit.setText("solo quest")                                       # no .exe, a space the file name lacks
+        assert [x[0] for x in d._listed] == ["SoloQuest.exe", "solo quest"]
+        QTest.keyClick(d.edit, Qt.Key.Key_Return)
+        assert d.isVisible() and d.edit.text() == "SoloQuest.exe" and d.chosen_box.isVisible()
+        assert "not connected" in d.head.text() and "no UDP ports" in d.sub.text() and "Game Launcher" in d.sub.text()
+        assert d.ok.isEnabled() and d.ok.text() == "Watch this program"
+        d.sub.linkActivated.emit("GameLauncher.exe")
+        assert len(d.chosen()) == 1
+        d._pick()
+        assert d.browse.isVisible() and d.picker.rowCount() == 5
+        d._pick()
+        assert d.chosen_box.isVisible()
+        d.edit.setText("Ember")
+        QTest.keyClick(d.edit, Qt.Key.Key_Down)                            # the last line: this name, once it starts
+        QTest.keyClick(d.edit, Qt.Key.Key_Return)
+        assert d.edit.text() == "Ember" and "is not running" in d.head.text() and d.ok.isEnabled()
+        d.reject()
+        d.deleteLater()
+
+
+def test_a_program_without_servers_is_watched_and_the_page_says_so(app, tmp_path, monkeypatch):
+    from ui.rc import page as page_mod
+    with running(tmp_path, monkeypatch, "many-paths") as (rt, win, page):
+        monkeypatch.setattr(page_mod.AddProgramDialog, "exec", lambda d: (d.accept(), d.result())[1])
+        page.add_program("SoloQuest.exe")
+        assert "Watching Solo Quest" in page.verdict.hint.text()
+        assert "SoloQuest.exe" in rt.ctl.programs.programs()

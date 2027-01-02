@@ -41,7 +41,8 @@ def test_udp_helper_reports_a_real_datagram(tmp_path):
     procs = []
 
     def launch(pipe):
-        procs.append(subprocess.Popen([sys.executable, main, "--udp-helper", pipe]))
+        exe = os.environ.get("NETPULSE_TEST_EXE")           # the built program, when there is one
+        procs.append(subprocess.Popen(([exe] if exe else [sys.executable, main]) + ["--udp-helper", pipe]))
         return ""
 
     h = UdpHelper(launch=launch)
@@ -59,6 +60,7 @@ def test_udp_helper_reports_a_real_datagram(tmp_path):
             mine = [c for c in h.conns() if c.ip == peer[0] and c.port == peer[1]]
         assert h.state == ON, (h.state, h.text, procs and procs[0].poll())
         assert mine, [str(c) for c in h.conns()][:20]
+        assert h.table.programs_heard() >= 1
         assert mine[0].local_port == sock.getsockname()[1]
         assert mine[0].pid == os.getpid(), "the event must name the sending program"
         h.stop()
@@ -92,3 +94,15 @@ def test_the_window_on_the_real_network(tmp_path, monkeypatch):
         assert rows["::1"].target.ever_ok and rows["localhost"].target.ever_ok
         assert rt.ctl.report_text().isascii()
     srv.close()
+
+
+def test_open_udp_ports_are_seen_without_administrator_rights():
+    from core.rc.conns import ConnSource, udp_sockets, window_pids
+    for fam, ip in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        s = socket.socket(fam, socket.SOCK_DGRAM)
+        s.bind((ip, 0))
+        assert (os.getpid(), s.getsockname()[1]) in udp_sockets()
+        s.close()
+    assert isinstance(window_pids(), set)
+    me = os.path.basename(sys.executable)
+    assert any(p.name.lower() == me.lower() for p in ConnSource().overview()) and ConnSource().look(me).running

@@ -179,7 +179,7 @@ def test_servers_are_grouped_by_address_and_local_ends_left_out():
 class FakeSource(ConnSource):
     def __init__(self):
         self.now = []
-        super().__init__(tcp=lambda: list(self.now), procs=lambda: [(7, "Game.exe"), (8, "other.exe")])
+        super().__init__(tcp=lambda: list(self.now), procs=lambda: [(7, "Game.exe"), (8, "other.exe")], sockets=list, windows=set)
 
 
 def test_only_the_chosen_programs_connections():
@@ -279,7 +279,7 @@ def test_the_tcp_table_reader_matches_this_system():
     cli = socket.create_connection(srv.getsockname())
     try:
         found = C.tcp_connections()
-        procs = dict(C.processes())
+        procs = {p[0]: p[1] for p in C.processes()}
         if sys.platform != "win32":
             assert found == []
             return
@@ -289,7 +289,7 @@ def test_the_tcp_table_reader_matches_this_system():
         import time
         assert abs(mine[0].opened_ts - time.time()) < 60
         assert procs[os.getpid()].lower().startswith("py")
-        assert C.program_names()
+        assert any(p.servers >= 0 for p in ConnSource().overview())
     finally:
         cli.close()
         srv.close()
@@ -353,3 +353,23 @@ def test_simple_words_stay_simple(world, name):
         assert t and t.isascii()
         assert not [w for w in NERDY if w in t.lower()], t
 
+
+
+def test_the_list_puts_open_windows_first_and_then_whoever_talks():
+    src = ConnSource(tcp=lambda: [Conn(8, "203.0.113.5", 443), Conn(8, "127.0.0.1", 80)],
+                     procs=lambda: [(4, "System", 0), (6, "aaa.exe", 1), (7, "Crimson Desert.exe", 9), (8, "steam.exe", 1)],
+                     sockets=list, windows=lambda: {7})
+    assert [(p.name, p.window, p.servers) for p in src.overview()] == [
+        ("Crimson Desert.exe", True, 0), ("steam.exe", False, 1), ("aaa.exe", False, 0)]
+
+
+def test_an_empty_list_is_explained():
+    procs = [(7, "Crimson Desert.exe", 9), (9, "steam.exe", 2), (2, "explorer.exe", 1), (11, "helper.exe", 7)]
+    tcp = [Conn(9, "203.0.113.5", 443), Conn(9, "203.0.113.6", 443), Conn(2, "203.0.113.7", 443), Conn(7, "127.0.0.1", 9)]
+    src = ConnSource(lambda: tcp, lambda: procs, None, lambda: [(7, 5000), (7, 5001), (9, 1)], set)
+    look = src.look("crimson desert")
+    assert look.running and look.servers == [] and look.local == 1 and look.udp_ports == 2
+    assert look.related == [("steam.exe", "parent", 2)]
+    assert src.look("steam").related == []                                # it has servers of its own
+    assert not src.look("nope").running
+    assert C.squash("Crimson Desert.exe") == C.squash("crimsondesert") == "crimsondesert"

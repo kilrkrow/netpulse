@@ -133,6 +133,7 @@ QPushButton#stopBtn {{ background: #2e1214; border-color: #b83a43; color: {FAIL}
 QPushButton#stopBtn:hover {{ background: #8d2a31; color: #ffffff; }}
 QPushButton#primary {{ background: #0a3038; border-color: {CYAN}; color: {CYAN}; font-weight: bold; }}
 QPushButton#primary:hover {{ background: #0f5766; color: #ffffff; }}
+QWidget#plain {{ background: transparent; }}
 QPushButton#segment {{ min-width: 0; padding: 4px 4px; }}
 QPushButton#segment:checked {{ background: #0c3b45; color: {CYAN}; font-weight: bold; }}
 QToolButton#split {{

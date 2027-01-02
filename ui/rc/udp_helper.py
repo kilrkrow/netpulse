@@ -77,7 +77,7 @@ class UdpHelper(QObject):
         if why:
             self._fail(why)
         else:
-            self._wait.start(20000)
+            self._wait.start(45000)           # a first start can be held up by a virus scan
 
     def _connected(self) -> None:
         sock = self._server.nextPendingConnection()
@@ -131,6 +131,18 @@ class UdpHelper(QObject):
         self._buf = b""
         if self.state != OFF:
             self._set(OFF)
+
+    @property
+    def live(self) -> bool:
+        return self.state in (ASKING, ON)
+
+    def note(self) -> str:
+        """What the helper is doing right now, in words."""
+        if self.state != ON:
+            return self.text
+        n = self.table.programs_heard()
+        return (f"On. It sees UDP traffic of {n} program{'s' if n != 1 else ''} right now." if n else
+                "On, but it has not seen UDP traffic of any program yet.")
 
     def conns(self):
         return self.table.conns()
