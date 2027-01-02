@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QScrollArea, QSizePolicy, QWidget
 
 from core.rc.actions import row_key, trunk_key
 from core.rc.model import (KIND_DEGRADED, KIND_OUTAGE, ORIGIN_DNS, ROW_MAIN, HopView, PathSnapshot, RowView, Verdict)
+from core.rc.rowgroups import FOLD, GROUP, arrange, closed_text, short_name
 from core.rc.verdict import STATE_DOWN, STATE_LOSSY, STATE_MEASURING, STATE_SILENT
 from ui.rc import theme
 from ui.rc.path_view import AL, CellModel, cell_model, fmt_ms
@@ -46,31 +47,39 @@ class _Table(QWidget):
         if i is None or e.button() != Qt.MouseButton.LeftButton:
             return
         key = self.view.lines[i][0]
-        if e.position().x() < 36:
+        if key.startswith(FOLD):
+            self.view.fold_toggled.emit(key)
+        elif key.startswith(GROUP):
+            return
+        elif e.position().x() < 36:
             self.view.toggle(key)
         else:
             self.view.selected.emit(key)
 
     def contextMenuEvent(self, e):
         i = self.view.line_at(e.pos().y())
-        if i is not None:
+        if i is not None and self.view.lines[i][5] is not None:
             key = self.view.lines[i][0]
             self.view.selected.emit(key)
             self.view.context.emit(key, e.globalPos())
 
     def keyPressEvent(self, e):
-        keys = [k for k, *_ in self.view.lines]
+        keys = [k for k, *_ in self.view.lines if not k.startswith(GROUP)]
         if self.view.current not in keys:
             return super().keyPressEvent(e)
         i = keys.index(self.view.current)
         if e.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
             i = max(0, min(len(keys) - 1, i + (1 if e.key() == Qt.Key.Key_Down else -1)))
             self.view.selected.emit(keys[i])
+            i = next(n for n, ln in enumerate(self.view.lines) if ln[0] == keys[i])
             self.view.ensureVisible(10, HEAD_H + i * LINE_H + LINE_H // 2, 0, LINE_H)
         elif e.key() == Qt.Key.Key_Space:
-            self.view.toggle(keys[i])
+            (self.view.fold_toggled.emit if keys[i].startswith(FOLD) else self.view.toggle)(keys[i])
+        elif keys[i].startswith(FOLD):
+            super().keyPressEvent(e)
         elif e.key() == Qt.Key.Key_Menu:
-            self.view.context.emit(keys[i], self.mapToGlobal(QPointF(60, HEAD_H + i * LINE_H + 30).toPoint()))
+            i, key = next((n, ln[0]) for n, ln in enumerate(self.view.lines) if ln[0] == keys[i])
+            self.view.context.emit(key, self.mapToGlobal(QPointF(60, HEAD_H + i * LINE_H + 30).toPoint()))
         else:
             super().keyPressEvent(e)
 
@@ -79,6 +88,7 @@ class CompactView(QScrollArea):
     selected = Signal(str)
     context = Signal(str, object)
     ticks_changed = Signal()
+    fold_toggled = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -90,6 +100,8 @@ class CompactView(QScrollArea):
         self.setWidget(self.table)
         self.lines: List[tuple] = []             # key, name, address, mode, model, hop, state text, colour
         self.ticked: Set[str] = {row_key(ROW_MAIN)}
+        self.opened: Set[str] = set()
+        self.hide_stale = False
         self.current = ""
         self._snap: Optional[PathSnapshot] = None
         self._interval = 1.0
@@ -108,6 +120,8 @@ class CompactView(QScrollArea):
 
     # ------------------------------------------------------------------ data
     def _state(self, r: RowView, m: CellModel) -> tuple:
+        if r.closed:
+            return "NOT RUNNING" if r.exited else "CLOSED", theme.DIMMER
         if r.cut_ttl is not None and not r.local:
             return "CUT OFF", theme.DIM
         if r.paused:
@@ -146,14 +160,25 @@ class CompactView(QScrollArea):
                 n = snap.trunk
                 self.lines.append((trunk_key(), "Shared trunk", f"hops 1 to {n}" if n > 1 else "hop 1",
                                    "Shared by all traced", m, m.hop, text, col))
-        for r in sorted(snap.rows, key=lambda r: (r.id != ROW_MAIN, not r.traced, r.origin == ORIGIN_DNS)):
+        for ln in arrange(snap.rows, snap.ts, self.opened, self.hide_stale):
+            r = ln.row
+            if ln.kind == GROUP:
+                self.lines.append((f"{GROUP}|{ln.text}", ln.text, ln.note, "", None, None, "", theme.CYAN))
+                continue
+            if ln.kind == FOLD:
+                self.lines.append((ln.key, ln.text, "", "Click to hide" if ln.opened else "Click to show", None, None, "",
+                                   theme.DIM))
+                continue
             if r.target is None:
                 continue
             m = cell_model(r.target)
             text, col = self._state(r, m)
-            mode = f"Traced, {len(r.hops)} hops" if r.mapped else "Traced" if r.traced else \
+            mode = closed_text(r, snap.ts).capitalize() if r.closed else f"Traced, {len(r.hops)} hops" if r.mapped else "Traced" if r.traced else \
                 "Watched by default" if r.origin == ORIGIN_DNS else "Ping only"
-            self.lines.append((row_key(r.id), r.name, r.ip or r.host, mode, m, r.target, text, col))
+            name, addr = short_name(r, ln.grouped), r.ip or r.host
+            if ln.grouped and name == addr:
+                addr = r.what or "server"
+            self.lines.append((row_key(r.id), name, addr, mode, m, r.target, text, col))
         self.ticked &= {ln[0] for ln in self.lines}
         h = HEAD_H + len(self.lines) * LINE_H + FOOT_H
         self.table.resize(max(MIN_W, self.viewport().width()), h)
@@ -185,10 +210,11 @@ class CompactView(QScrollArea):
         for n in names:
             p.drawText(QRectF(xs[n], 0, width[n] + 12, HEAD_H), AL, n)
 
-        def text(n, y, s, font, col, h=LINE_H):
+        def text(n, y, s, font, col, h=LINE_H, span=0.0):
             p.setFont(font)
             p.setPen(QColor(col))
-            p.drawText(QRectF(xs[n], y, width[n], h), AL, ascii_elide(s, QFontMetrics(font), int(width[n])))
+            w_ = width[n] + span
+            p.drawText(QRectF(xs[n], y, w_, h), AL, ascii_elide(s, QFontMetrics(font), int(w_)))
         for i, (key, name, addr, mode, m, hop, state, col) in enumerate(self.lines):
             y = HEAD_H + i * LINE_H
             bg = "#0f3a44" if key == self.current else theme.PANEL_HI if i % 2 else theme.PANEL
@@ -196,6 +222,14 @@ class CompactView(QScrollArea):
             p.setPen(QPen(QColor(theme.GRID), 1))
             p.drawLine(QPointF(0, y + 0.5), QPointF(W, y + 0.5))
             dead = col in (theme.DIM, theme.DIMMER)
+            if m is None:                       # a program's heading, or its folded closed rows
+                if not addr:                    # nothing beside it: "Ember Reach isn't running" may run on
+                    text("DESTINATION", y, name, theme.ui_font(10.2, not key.startswith(FOLD)), col, span=width["ADDRESS"])
+                else:
+                    text("DESTINATION", y, name, theme.ui_font(10.2, True), col)
+                text("ADDRESS", y, addr, theme.mono(8.8), theme.DIM, span=width["MODE"])
+                text("MODE", y, mode, theme.ui_font(9.6), theme.CYAN)
+                continue
             box = QRectF(8.5, y + 18.5, 13, 13)
             p.setPen(QPen(QColor(theme.CYAN if key in self.ticked else "#2c4150"), 1))
             p.setBrush(QColor(theme.CYAN if key in self.ticked else theme.BG))

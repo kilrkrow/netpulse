@@ -51,7 +51,7 @@ class RowState:
 
 def far_state(row: RowView, cfg: Optional[VerdictConfig] = None) -> RowState:
     """How the far end of a row is doing, whatever is known about the hops."""
-    if row.target is None or (row.paused and row.origin != ORIGIN_MAIN):
+    if row.target is None or (row.idle and row.origin != ORIGIN_MAIN):
         return RowState(row, None)
     return RowState(row, assess_hop(row.target, cfg or VerdictConfig()))
 
@@ -101,7 +101,7 @@ def _beyond_is_dead(snap: PathSnapshot, ttl: int, states: List[RowState], cfg: V
         if h.ttl > ttl and h.samples and not h.paused and h.stats(cfg.down_n).recv:
             return False
     for s in states:
-        if s.row.local or s.row.paused or s.row.target is None:
+        if s.row.local or s.row.idle or s.row.target is None:
             continue
         if s.row.target.samples and s.row.target.stats(cfg.down_n).recv:
             return False
@@ -111,7 +111,7 @@ def _beyond_is_dead(snap: PathSnapshot, ttl: int, states: List[RowState], cfg: V
 
 
 def _silent_note(states: List[RowState]) -> List[Evidence]:
-    quiet = [s.row for s in states if s.state == STATE_SILENT and not s.row.paused and s.row.target is not None
+    quiet = [s.row for s in states if s.state == STATE_SILENT and not s.row.idle and s.row.target is not None
              and s.row.target.total_sent >= 8]
     if not quiet:
         return []
@@ -179,7 +179,7 @@ def combine(snap: PathSnapshot, base: Verdict, engine: VerdictEngine) -> Verdict
                 and _beyond_is_dead(snap, base.ttl, states, cfg):
             v.cut_ttl = base.ttl
             for s in states:
-                if not s.row.local:
+                if not s.row.local and not s.row.closed:
                     s.row.cut_ttl = base.ttl
             main.cut_ttl = base.ttl
         bad_wide = [s for s in wide if s.bad]
@@ -296,4 +296,4 @@ def promotable(states_snap: PathSnapshot, v: Verdict, cfg: Optional[VerdictConfi
     if v.rule != "destination" and v.kind != KIND_HEALTHY:
         return []                         # the whole connection is in trouble: tracing each row would add nothing
     return [r.id for r in states_snap.rows[1:]
-            if not r.traced and not r.paused and not r.local and r.ip and far_state(r, cfg).bad]
+            if not r.traced and not r.idle and not r.local and r.ip and far_state(r, cfg).bad]

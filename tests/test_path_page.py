@@ -30,7 +30,7 @@ def app():
     a.setStyleSheet("")
 
 
-@pytest.mark.parametrize("scenario", ["game-loss", "starlink-drop", "many-paths", "healthy", "gateway-outage", "measuring"])
+@pytest.mark.parametrize("scenario", ["game-loss", "starlink-drop", "many-paths", "app-closes", "healthy", "gateway-outage", "measuring"])
 @pytest.mark.parametrize("size", [(1440, 926), (960, 690)])
 def test_all_views_draw(app, tmp_path, monkeypatch, scenario, size):
     with running(tmp_path, monkeypatch, scenario, size) as (rt, win, page):
@@ -268,3 +268,55 @@ def test_a_program_without_servers_is_watched_and_the_page_says_so(app, tmp_path
         page.add_program("SoloQuest.exe")
         assert "Watching Solo Quest" in page.verdict.hint.text()
         assert "SoloQuest.exe" in rt.ctl.programs.programs()
+
+
+def test_closed_connections_fold_and_open_in_both_views(app, tmp_path, monkeypatch):
+    with running(tmp_path, monkeypatch, "app-closes") as (rt, win, page):
+        def heads():
+            return [t.text for t in page.path.tiles if t.kind == "head"]
+        fold = tile(page, "fold|chatapp")
+        before = len(heads())
+        assert fold.text == "3 closed" and len(set(heads())) == before
+        assert any("isn't running" in t for _r, t, _c in page.path._texts)
+        closed = next(t for t in page.path.tiles if t.kind == "head" and t.row.closed)
+        assert not any(t.kind == "button" and t.row.id == closed.row.id for t in page.path.tiles)
+        click(page, "fold|chatapp")
+        assert len(heads()) == before + 3
+        page.set_view("compact")
+        assert sum(1 for ln in page.compact.lines if ln[6] == "CLOSED") == 5
+        page.compact.fold_toggled.emit("fold|chatapp")
+        assert sum(1 for ln in page.compact.lines if ln[6] == "CLOSED") == 2
+        page.run("keep_row", closed.key)
+        assert rt.ctl.paths.spec(closed.row.id).keep and page.build_menu(closed.key).actions()
+        page.select(closed.key)
+        assert page.detail.cells["LAST"].grab() and "closed its connection" in page.detail.note.text()
+        page.set_view("simple")
+        page.simple.grab()
+
+
+def test_hide_stale_traffic_and_remove_it_automatically(app, tmp_path, monkeypatch):
+    from ui.rc.settings_dialog import SettingsDialog
+    with running(tmp_path, monkeypatch, "app-closes", keep=True) as (rt, win, page):
+        box, ctl = page.verdict.stale, rt.ctl
+        assert box.isVisible() and box.text() == "Hide stale traffic (6)"
+        page.select(next(t.key for t in page.path.tiles if t.kind == "head" and t.row.closed))
+        box.click()
+        assert not any(t.kind == "fold" or (t.row and t.row.closed) for t in page.path.tiles)
+        assert not page._snap.row(page.path.selected_key().split("|")[1]).closed
+        page.set_view("compact")
+        assert not any(ln[6] in ("CLOSED", "NOT RUNNING") for ln in page.compact.lines)
+        page.set_view("simple")
+        assert not box.isVisible() and not any(p.row and p.row.closed for p in page.simple.canvas.places)
+        page.set_view("technical")
+        d = SettingsDialog(rt.settings, programs=ctl.programs)
+        assert not d.stale_remove.isChecked() and not d.stale_remove_min.isEnabled()
+        d.stale_remove.click()
+        d.stale_remove_min.setValue(1)
+        d.stale_tcp_s.setValue(20)
+        d._save()
+        ctl.programs.run_once()
+        page.redraw()
+        assert box.text() == "Hide stale traffic" and box.isVisible()
+        assert not any(s.closed_ts for s in ctl.paths.specs())
+    again = SettingsStore(rt.settings.path).value
+    assert again.hide_stale and again.stale_remove and (again.stale_remove_min, again.stale_tcp_s) == (1, 20)

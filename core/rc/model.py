@@ -136,10 +136,21 @@ class HopView:
     asn: Optional[int] = None
     note: str = ""
     paused: bool = False              # the user stopped pinging this hop (never the target)
+    closed: bool = False              # the program closed its connections here: not pinged for now
+    judge_from: Optional[float] = None    # pinging resumed then: older samples are history, not the present state
+
+    @property
+    def judged(self) -> List[Sample]:
+        if self.judge_from is None:
+            return self.samples
+        n = len(self.samples)
+        while n and self.samples[n - 1].ts >= self.judge_from:
+            n -= 1
+        return self.samples[n:]
 
     def stats(self, window: Optional[int] = None) -> HopStats:
-        s = self.samples if window is None else self.samples[-window:]
-        return compute_stats(s)
+        s = self.judged
+        return compute_stats(s if window is None else s[-window:])
 
     @property
     def key(self) -> str:
@@ -218,6 +229,20 @@ class RowView:
     fault_ttl: Optional[int] = None   # first hop its own trouble is attributed to
     cut_ttl: Optional[int] = None     # hops past this one are cut off by a confirmed break, not judged
     error: str = ""                   # why it cannot be pinged, e.g. a name that does not resolve
+    label: str = ""                   # program rows: what sets this server apart from the program's others
+    what: str = ""                    # program rows: what the traffic looks like, e.g. "HTTPS"
+    keep: bool = False                # the user wants to see it even when it is closed
+    closed_ts: Optional[float] = None     # the program's last connection here ended then
+    exited: bool = False              # the program is not running
+
+    @property
+    def closed(self) -> bool:
+        return self.closed_ts is not None
+
+    @property
+    def idle(self) -> bool:
+        """Not pinged on purpose, so it says nothing about the network."""
+        return self.paused or self.closed
 
     @property
     def mapped(self) -> bool:

@@ -18,6 +18,10 @@ VIEWS = ("technical", "compact", "simple")
 PING_INTERVAL_MS = (100, 60000, 1000)
 PING_TIMEOUT_MS = (200, 10000, 2000)
 GRAPH_POINTS = (30, 3600, 300)
+STALE_REMOVE_MIN = (1, 1440, 10)
+STALE_TCP_S = (5, 3600, 10)
+STALE_UDP_S = (15, 3600, 60)
+STALE_UDP_OPEN_S = (15, 3600, 180)
 
 
 @dataclass
@@ -49,6 +53,12 @@ class RcSettings:
     alert_rules: List[Dict[str, Any]] = field(default_factory=list)
     alert_rules_saved: bool = False     # False = the built-in rules apply
     programs: List[Dict[str, Any]] = field(default_factory=list)    # watched programs: program, skip (addresses)
+    hide_stale: bool = False            # leave rows with a closed connection off the screen
+    stale_remove: bool = False          # remove them by themselves ...
+    stale_remove_min: int = STALE_REMOVE_MIN[2]         # ... after this many minutes
+    stale_tcp_s: int = STALE_TCP_S[2]   # a connection without a sign of life for this long counts as closed
+    stale_udp_s: int = STALE_UDP_S[2]
+    stale_udp_open_s: int = STALE_UDP_OPEN_S[2]         # UDP while the program still holds the port
     show_ports: bool = False            # remote ports on the rows of watched programs
 
 
@@ -71,7 +81,9 @@ class SettingsStore:
                 if hasattr(s, k) and isinstance(v, type(getattr(s, k))):
                     setattr(s, k, v)
             for name, (lo, hi, dflt) in (("ping_interval_ms", PING_INTERVAL_MS), ("ping_timeout_ms", PING_TIMEOUT_MS),
-                                         ("graph_points", GRAPH_POINTS)):
+                                         ("graph_points", GRAPH_POINTS), ("stale_remove_min", STALE_REMOVE_MIN),
+                                         ("stale_tcp_s", STALE_TCP_S), ("stale_udp_s", STALE_UDP_S),
+                                         ("stale_udp_open_s", STALE_UDP_OPEN_S)):
                 v = getattr(s, name)
                 if isinstance(v, bool) or not lo <= v <= hi:       # a hand-edited file never feeds the engine garbage
                     setattr(s, name, dflt)

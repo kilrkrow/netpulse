@@ -10,6 +10,7 @@ from core.rc.ipclass import CAT_CGNAT, CAT_PRIVATE, classify_ip, lookup_allowed
 from core.rc.model import (KIND_OUTAGE, ORIGIN_DNS, ORIGIN_MAIN, ORIGIN_PROGRAM, SEGMENT_NAMES, HopView, PathSnapshot,
                            Sample, Verdict)
 from core.rc.outages import fmt_time
+from core.rc.rowgroups import ago, not_running
 
 COUNTRIES = {"US": "United States", "DE": "Germany", "NL": "Netherlands", "GB": "United Kingdom", "FR": "France",
              "CA": "Canada", "AU": "Australia", "JP": "Japan", "SG": "Singapore", "SE": "Sweden", "CH": "Switzerland",
@@ -132,7 +133,7 @@ def facts_of(o: PathObject, snap: PathSnapshot, v: Optional[Verdict], ctl) -> Li
             if v.since_ts and v.disconnect:
                 out.append(("OUTAGE LOG", f"Recording since {fmt_time(v.since_ts)[11:]}"))
         if o.kind == TRUNK:
-            out.append(("SHARED BY", ", ".join(r.name for r in snap.rows if r.traced)))
+            out.append(("SHARED BY", ", ".join(r.name for r in snap.rows if r.traced and not r.closed)))
         return out[:7]
     h = o.hop if o.kind == HOP else o.row.target
     ip = o.ip
@@ -169,6 +170,9 @@ def facts_of(o: PathObject, snap: PathSnapshot, v: Optional[Verdict], ctl) -> Li
         if r.ports:
             text += ", " + ", ".join(r.ports[:3]) if ctl.settings.value.show_ports else " (ports hidden)"
         out.append(("PROGRAM", text))
+        if r.closed:
+            why = f"{not_running(r.program)}." if r.exited else "Not pinged until the program connects again."
+            out.append(("CLOSED", f"{ago(snap.ts - r.closed_ts).capitalize()}. {why}"))
     elif r.origin == ORIGIN_DNS:
         out.append(("WATCHED", "By default: this PC asks it for every name."))
     elif r.origin == ORIGIN_MAIN:

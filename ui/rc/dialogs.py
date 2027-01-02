@@ -406,7 +406,7 @@ class ConnectionsDialog(QDialog):
             for j, v in enumerate(vals):
                 self.table.setItem(i, j, QTableWidgetItem(v))
         self.note.setText("NetPulse pings the server itself. Its ports are only listed, never contacted." if conns else
-                          "No open connection right now. The row goes away by itself after ten minutes without one.")
+                          "No open connection right now. The row is not pinged until the program connects again.")
 
 
 class PcDialog(QDialog):

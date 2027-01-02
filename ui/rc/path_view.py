@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QScrollArea, QSizePolicy, QToolTip, QWidget
 from core.rc.actions import hop_key, pc_key, row_key, segment_key, trunk_key
 from core.rc.model import (KIND_DEGRADED, KIND_OUTAGE, ORIGIN_DNS, ORIGIN_PROGRAM, ROW_MAIN, SEG_INTERNET, SEG_PC,
                            SEGMENT_NAMES, HopView, PathSnapshot, RowView, Verdict)
+from core.rc.rowgroups import FOLD, GROUP, ROW, Line, arrange, closed_text, not_running, short_name
 from core.rc.verdict import (STATE_DOWN, STATE_LOSSY, STATE_MEASURING, STATE_OK, STATE_SILENT, VerdictConfig,
                              assess_hop)
 from ui.rc import theme
@@ -27,6 +28,7 @@ TOP = RIBBON_H + 10
 TILE_H, TILE_W, GAP = 196, 138, 12
 ROW_H, LIGHT_H, ROW_GAP, MARK_GAP = 66, 44, 8, 22
 HEAD_W, CELL_W, CELL_GAP = 206, 150, 10
+GROUP_H, FOLD_H = 20, 28
 PANEL_TOP = TOP + TILE_H + 28
 PANEL_MIN_H = 160
 MAX_COLS = 6
@@ -263,6 +265,7 @@ class PathView(QScrollArea):
         self._links: List[Tuple[float, float, float, float, str, bool]] = []
         self._texts: List[Tuple[QRectF, str, str]] = []
         self._marks: List[Tuple[QRectF, str, str]] = []
+        self._heads: List[Tuple[QRectF, str, str]] = []     # program headings: text, note
         self._hover: Optional[str] = None
         self._snap: Optional[PathSnapshot] = None
         self._verdict: Optional[Verdict] = None
@@ -270,6 +273,7 @@ class PathView(QScrollArea):
         self._picked = False                    # the user chose something: stop following the verdict
         self._interval = 1.0
         self.show_ports = False
+        self.hide_stale = False
 
     # ------------------------------------------------------------------ data
     def update_data(self, snap: PathSnapshot, verdict: Verdict, interval_s: float = 1.0) -> None:
@@ -309,6 +313,9 @@ class PathView(QScrollArea):
         if t.kind == "button":
             self.show_hops.emit(t.row.id)
             return
+        if t.kind == "fold":
+            self.toggle_fold(t.key)
+            return
         if t.kind == "ribbon":
             if t.text in self.expanded:
                 self.expanded.discard(t.text)
@@ -339,6 +346,10 @@ class PathView(QScrollArea):
             self.expanded.add(gid)
         self._layout()
 
+    def toggle_fold(self, key: str) -> None:
+        (self.expanded.discard if key in self.expanded else self.expanded.add)(key)
+        self._layout()
+
     def is_expanded(self, key: str) -> bool:
         return self.group_id(key) in self.expanded
 
@@ -356,19 +367,22 @@ class PathView(QScrollArea):
 
     def key(self, e) -> bool:
         """Arrow keys walk the tiles, Enter opens a stretch, the menu key opens the actions."""
-        nav = [t for t in self.tiles if t.kind in ("big", "small", "head")]
+        nav = [t for t in self.tiles if t.kind in ("big", "small", "head", "fold")]
         cur = next((t for t in nav if t.key == self._selected), None)
         k = e.key()
         if cur is None or not nav:
             return False
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            if cur.group:
+            if cur.kind == "fold":
+                self.toggle_fold(cur.key)
+            elif cur.group:
                 self.toggle_group(cur.key)
             elif cur.kind == "head" and not cur.row.traced:
                 self.show_hops.emit(cur.row.id)
             return True
         if k == Qt.Key.Key_Menu:
-            self.context.emit(cur.key, self.canvas.mapToGlobal(cur.rect.center().toPoint()))
+            if cur.kind != "fold":
+                self.context.emit(cur.key, self.canvas.mapToGlobal(cur.rect.center().toPoint()))
             return True
         d = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}.get(k)
         if d is None:
@@ -396,18 +410,14 @@ class PathView(QScrollArea):
         super().resizeEvent(e)
         self._layout()
 
-    def _row_order(self) -> List[RowView]:
-        rows = self._snap.rows
-        return sorted(rows, key=lambda r: (r.id != ROW_MAIN, not r.traced, r.origin == ORIGIN_DNS))
-
     def _layout(self) -> None:
         snap, v = self._snap, self._verdict
         if snap is None or not snap.hops:
             return
-        self.tiles, self._links, self._texts, self._marks = [], [], [], []
+        self.tiles, self._links, self._texts, self._marks, self._heads = [], [], [], [], []
         bad = v is not None and v.kind in (KIND_OUTAGE, KIND_DEGRADED)
         cut = v.cut_ttl if v is not None else None
-        rows = self._row_order()
+        rows = arrange(snap.rows, snap.ts, self.expanded, self.hide_stale)
         trunk = snap.trunk
         hops = [h for h in snap.hops if h.ttl >= 1]
         single = not rows or not trunk
@@ -489,7 +499,7 @@ class PathView(QScrollArea):
             out.append(f"Hop {h.ttl}: {h.ip or 'does not answer pings'}" + (f" ({h.hostname})" if h.hostname else ""))
         return "\n".join(out)
 
-    def _layout_rows(self, rows: List[RowView], trunk: int, trunk_end: float, y_link: float, cut: Optional[int],
+    def _layout_rows(self, lines: List[Line], trunk: int, trunk_end: float, y_link: float, cut: Optional[int],
                      bad: Optional[Verdict]) -> float:
         bus = trunk_end + 16
         hx = bus + 16
@@ -497,28 +507,43 @@ class PathView(QScrollArea):
         avail = self.viewport().width() - 1 - cx
         room = max(3, min(MAX_COLS, int((avail + CELL_GAP) // (CELL_W + CELL_GAP))))
         plans = []
-        for r in rows:
+        for ln in lines:
+            r = ln.row
+            if ln.kind != ROW:
+                plans.append((ln, r, [], None))
+                continue
             mids = [h for h in r.hops if h.ttl > trunk and not h.is_target] if r.mapped else []
             fault = r.fault_ttl if (bad is not None or r.fault_ttl) else None
             groups = [[h] for h in mids] if f"row:{r.id}" in self.expanded else row_groups(mids, room - 1, fault)
-            plans.append((r, groups, fault))
-        cols = max([3] + [len(g) + 1 for _r, g, _f in plans])
+            plans.append((ln, r, groups, fault))
+        cols = max([3] + [len(g) + 1 for _l, _r, g, _f in plans])
         cw = max(float(CELL_W), (avail - (cols - 1) * CELL_GAP) / cols)
         right = cx + cols * cw + (cols - 1) * CELL_GAP
         last_x = right - cw
         y = float(TOP)
         ys = []
-        for r, groups, fault in plans:
+        for ln, r, groups, fault in plans:
+            if ln.kind == GROUP:
+                self._heads.append((QRectF(hx, y, right - hx, GROUP_H), ln.text, ln.note))
+                y += GROUP_H + 4
+                continue
+            if ln.kind == FOLD:
+                hint = "click to hide them" if ln.opened else "click to show them"
+                self.tiles.append(Tile("fold", ln.key, QRectF(hx, y, HEAD_W, FOLD_H), text=ln.text, cut=ln.opened,
+                                       tip=f"{ln.text[0].upper()}{ln.text[1:]} connections, {hint}"))
+                y += FOLD_H + ROW_GAP
+                continue
             tall = r.traced
             h = ROW_H if tall else LIGHT_H
             yc = y_link if not ys else y + h / 2
             row_cut = r.cut_ttl if r.cut_ttl is not None else (cut if cut is not None and not r.local else None)
             broken_trunk = row_cut is not None and row_cut <= trunk
             tm = cell_model(r.target) if r.target is not None else None
-            quiet = tm is None or tm.state == STATE_SILENT or r.paused
+            quiet = tm is None or tm.state == STATE_SILENT or r.idle
             line = theme.DIM if broken_trunk or quiet else theme.OK
             ys.append((yc, line, broken_trunk or quiet or not tall))
             head = Tile("head", row_key(r.id), QRectF(hx, y, HEAD_W, h), tm, [], r, broken_trunk,
+                        text=short_name(r, ln.grouped),
                         tip=f"{r.name}\n{r.host}" + (f"\n{r.ip}" if r.ip and r.ip != r.host else ""))
             self.tiles.append(head)
             self._links.append((bus, yc, hx, yc, line, broken_trunk or quiet))
@@ -547,10 +572,13 @@ class PathView(QScrollArea):
                 self.tiles.append(t)
             else:
                 bx, bw = cx, 89.0
-                note = self._light_note(r, tm)
-                if r.traced:
-                    self._links.append((hx + HEAD_W, yc, cx, yc, line, True))
-                    self._texts.append((QRectF(cx, y, last_x - cx, h), note, theme.DIM))
+                note = self._light_note(r, tm, self._snap.ts, ln.grouped)
+                if r.traced or r.closed:
+                    half = QFontMetrics(theme.mono(8.5)).horizontalAdvance(note) / 2 + 14
+                    mid = (hx + HEAD_W + last_x) / 2
+                    self._texts.append((QRectF(mid - half, yc - 10, 2 * half, 20), note, theme.DIM))
+                    self._links.append((hx + HEAD_W, yc, mid - half, yc, line, True))
+                    self._links.append((mid + half, yc, last_x, yc, line, True))
                 else:
                     self.tiles.append(Tile("button", row_key(r.id) + "|show", QRectF(bx, yc - 14, bw, 28), row=r,
                                            text="Show hops", cut=broken_trunk))
@@ -586,7 +614,10 @@ class PathView(QScrollArea):
                     tip=f"{r.name}: {r.ip or r.error or r.host}")
 
     @staticmethod
-    def _light_note(r: RowView, m: Optional[CellModel]) -> str:
+    def _light_note(r: RowView, m: Optional[CellModel], now: float, grouped: bool) -> str:
+        if r.closed:
+            text = closed_text(r, now)
+            return f"{not_running(r.program)}, {text}" if r.exited and not grouped else text
         if r.error and not r.ip:
             return r.error
         if r.paused:
@@ -620,9 +651,14 @@ class PathView(QScrollArea):
             p.setFont(theme.mono(8.5))
             p.setPen(QColor(col))
             p.drawText(r, AC, text)
+        for r, text, note in self._heads:
+            f = theme.ui_font(10.2, True)
+            self._text(p, r, text, f, theme.CYAN)
+            at = QFontMetrics(f).horizontalAdvance(text) + 14
+            self._text(p, r.adjusted(at, 0, 0, 0), note, theme.mono(8.5), theme.DIM)
         for t in self.tiles:
             {"ribbon": self._paint_ribbon, "big": self._paint_big, "small": self._paint_small, "head": self._paint_head,
-             "button": self._paint_button, "panel": self._paint_panel}[t.kind](p, t)
+             "button": self._paint_button, "fold": self._paint_fold, "panel": self._paint_panel}[t.kind](p, t)
         for r, text, col in self._marks:
             p.fillRect(QRectF(r.left(), r.top(), r.width(), 3), QColor(col))
             p.setFont(theme.mono(8.5, True))
@@ -767,7 +803,8 @@ class PathView(QScrollArea):
         col = theme.CYAN if sel and not t.cut else theme.DIM if sel else "#2c4150"
         self._frame(p, t, col, "#0c2b33" if sel and not t.cut else theme.PANEL_HI)
         x, w = r.left() + 11, r.width() - 20
-        ncol = theme.DIM if t.cut or row.paused else theme.TEXT
+        off = t.cut or row.idle
+        ncol = theme.DIM if off else theme.TEXT
         name = theme.ui_font(10.2, True)
         sub = row.ip or row.host
         if row.name in (row.ip, row.host) and row.ip and row.ip != row.name:
@@ -778,14 +815,18 @@ class PathView(QScrollArea):
         if row.ports and self.show_ports:           # the address and a port only fit without the word "server"
             sub = row.ip or row.host
             ports = f"  {row.ports[0]}" + (f" +{len(row.ports) - 1}" if len(row.ports) > 1 else "")
+        if t.text == row.ip and row.label:          # the address is the name: say what the traffic is instead
+            sub, ports = (row.what or "server", "") if not ports else (ports.strip(), "")
+            both = f"{row.what}  {sub}"
+            if row.what and sub != row.what and QFontMetrics(theme.mono(8.5)).horizontalAdvance(both) <= w:
+                sub = both
         if row.traced:
-            self._text(p, QRectF(x, r.top() + 8, w, 18), row.name, name, ncol)
+            self._text(p, QRectF(x, r.top() + 8, w, 18), t.text, name, ncol)
             self._text(p, QRectF(x, r.top() + 27, w, 15), sub + ports, theme.mono(8.5), theme.DIM)
-            mode = "PAUSED" if row.paused else "TRACED"
-            self._text(p, QRectF(x, r.top() + 42, w, 15), mode, theme.mono(8.5), theme.DIM if t.cut or row.paused
-                       else theme.CYAN)
+            mode = closed_text(row, self._snap.ts).upper() if row.closed else "PAUSED" if row.paused else "TRACED"
+            self._text(p, QRectF(x, r.top() + 42, w, 15), mode, theme.mono(8.5), theme.DIM if off else theme.CYAN)
         else:
-            self._text(p, QRectF(x, r.top() + 5, w, 18), row.name, name, ncol)
+            self._text(p, QRectF(x, r.top() + 5, w, 18), t.text, name, ncol)
             sub = "WATCHED BY DEFAULT" if row.origin == ORIGIN_DNS else sub + ports
             self._text(p, QRectF(x, r.top() + 23, w, 15), sub, theme.mono(8.5), theme.DIM)
         self._badge(p, t)
@@ -795,7 +836,8 @@ class PathView(QScrollArea):
         if m is None:
             return
         hop = m.hop
-        paused = hop.paused or bool(t.row and t.row.paused)
+        closed = bool(t.row and t.row.closed)
+        paused = hop.paused or bool(t.row and t.row.idle)
         silent = m.state in (STATE_SILENT, STATE_MEASURING)
         bad = not (t.cut or paused) and (m.state in (STATE_DOWN, STATE_LOSSY) or m.slow)
         col = theme.DIMMER if t.cut or paused or silent else m.color
@@ -813,14 +855,14 @@ class PathView(QScrollArea):
         mono = theme.mono
         y0 = y + (8 if tall else 6)
         self._text(p, QRectF(x, y0, w, 15), head, mono(8.5), theme.DIM)
-        badge = "CUT OFF" if t.cut else "PAUSED" if paused else m.badge
+        badge = "CLOSED" if closed else "CUT OFF" if t.cut else "PAUSED" if paused else m.badge
         self._text(p, QRectF(x, y0, w, 15), badge, mono(8.5, True), theme.DIM if t.cut or silent or paused else m.color, AR)
         if tall:
             first = next((h for h in t.hops if h.ip), hop)
             addr = (first.ip or "no address") + (f" +{len(t.hops) - 1}" if t.group else "")
             self._text(p, QRectF(x, y + 23, w, 15), addr, mono(8.8), theme.DIM if t.cut or not first.ip else theme.TEXT)
         yb = y + (39 if tall else 21)
-        if t.cut:
+        if t.cut or closed:
             was = usual_rtt(hop)
             left, right = "-- ms", f"was {fmt_ms(was)}" if was is not None else "no info"
         elif paused:
@@ -845,6 +887,15 @@ class PathView(QScrollArea):
         p.setPen(QColor(theme.TEXT))
         p.drawText(t.rect, AC, t.text)
 
+    def _paint_fold(self, p: QPainter, t: Tile) -> None:
+        on = t.key in (self._selected, (self._hover or "")[len(t.kind):])
+        p.fillRect(t.rect, QColor(theme.PANEL))
+        p.setPen(QPen(QColor(theme.CYAN if on else theme.BORDER), 1))
+        p.drawRect(t.rect.adjusted(0.5, 0.5, -0.5, -0.5))
+        r = t.rect.adjusted(11, 0, -10, 0)
+        self._text(p, r, t.text, theme.ui_font(9.6), theme.DIM)
+        self._text(p, r, "hide" if t.cut else "show", theme.mono(8.5), theme.CYAN if on else theme.DIM, AR)
+
     def _paint_panel(self, p: QPainter, t: Tile) -> None:
         snap, v, r = self._snap, self._verdict, t.rect
         p.fillRect(r, QColor(theme.PANEL))
@@ -859,8 +910,8 @@ class PathView(QScrollArea):
             word, col = ("MEASURING", theme.INFO) if v.kind == "measuring" else ("UNKNOWN", theme.DIM)
         self._text(p, QRectF(x, r.top() + 11, w, 16), "SHARED TRUNK", theme.mono(9, True), theme.CYAN)
         self._text(p, QRectF(x, r.top() + 11, w, 16), word, theme.mono(9, True), col, AR)
-        traced = sum(1 for x_ in snap.rows if x_.traced)
-        light = len(snap.rows) - traced
+        traced = sum(1 for x_ in snap.rows if x_.traced and not x_.closed)
+        light = sum(1 for x_ in snap.rows if not x_.traced and not x_.closed)
         n = snap.trunk
         these = f"these {n} hops" if n != 1 else "this hop"
         if down and v.cut_ttl is not None:

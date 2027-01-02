@@ -15,7 +15,8 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVB
 from core.rc.actions import PathObject, find_object, hop_key, pc_key, row_key, segment_key, trunk_key, verb, verbs_for
 from core.rc.model import (KIND_DEGRADED, KIND_OUTAGE, ORIGIN_DNS, SEG_DISH, SEG_GATEWAY, PathSnapshot, RowView,
                            Verdict)
-from core.rc.simple_text import (CLEAR, CLOSED, CUT, LOSSY, MUTE, PAUSED, SLOW, WAITING, has_bridge, provider,
+from core.rc.rowgroups import ROW, arrange
+from core.rc.simple_text import (CLEAR, CLOSED, CUT, LOSSY, MUTE, PAUSED, SLOW, UNUSED, WAITING, has_bridge, provider,
                                  road_state, road_text, simple_buttons)
 from ui.rc import theme
 from ui.rc.inspector import FlowLayout, Panel
@@ -26,7 +27,7 @@ W0, H0 = 1414.0, 546.0
 OX, OY = 96.0, 258.0
 ROAD, LINE, PLATE = "#2a3a45", "#8aa2ad", "#0d1a22"
 STATE_COLOR = {CLEAR: theme.OK, LOSSY: theme.WARN, SLOW: theme.WARN, CLOSED: theme.FAIL, MUTE: theme.DIM,
-               CUT: theme.DIM, PAUSED: theme.DIMMER, WAITING: theme.INFO}
+               CUT: theme.DIM, PAUSED: theme.DIMMER, UNUSED: theme.DIMMER, WAITING: theme.INFO}
 PALETTE = [("#1d5a66", "#bff6ff"), ("#28566f", "#d4ecff"), ("#7a4a22", "#ffd08a"), ("#2b6650", "#c9ffe2"),
            ("#3d4f7a", "#d6e0ff"), ("#6a3d5c", "#ffd6ee"), ("#5a6330", "#f2ffc0"), ("#4a4470", "#e0d9ff")]
 MAX_PLACES = 14
@@ -160,6 +161,7 @@ class CityCanvas(QWidget):
         self._verdict: Optional[Verdict] = None
         self.places: List[Place] = []
         self.extra = 0
+        self.hide_stale = False
         self.selected = ""
         self._sig = None
         self._back: Optional[QPixmap] = None
@@ -243,7 +245,8 @@ class CityCanvas(QWidget):
         if nk or not bridge:
             sub = f"{who} hands you over" if who and ns == CLEAR else word[ns]
             add(nk or trunk_key(), "On-ramp" if bridge else "Way to the freeway", sub, STATE_COLOR[ns], P(655, -70, 40), 164, -30)
-        rows = list(snap.rows)
+        rows = [ln.row for ln in arrange(snap.rows, snap.ts, hide=self.hide_stale) if ln.kind == ROW]
+        rows.sort(key=lambda r: r.closed)       # when there is no room for all, the closed ones are left out first
         dns = [r for r in rows if r.origin == ORIGIN_DNS][:1]
         rest = [r for r in rows if r not in dns]
         room = MAX_PLACES - len(dns)
@@ -350,7 +353,7 @@ class CityCanvas(QWidget):
         if q.state == MUTE:
             return "#3a4650", None
         c, w = ("#4b4a86", "#d9d6ff") if q.x == 735 else PALETTE[i % len(PALETTE)]
-        if q.state in (CUT, PAUSED):
+        if q.state in (CUT, PAUSED, UNUSED):
             return grey(c), None
         return c, w
 
@@ -439,8 +442,8 @@ class CityCanvas(QWidget):
         for q in self.places:
             if q.row is None or q.x == 735:
                 continue
-            c = theme.DIMMER if q.state in (CUT, PAUSED) else q.color
-            sign(p, q.x - 20 if q.back else q.x + 32, -34 if q.back else 52, c, q.state in (MUTE, CUT, PAUSED))
+            c = theme.DIMMER if q.state in (CUT, PAUSED, UNUSED) else q.color
+            sign(p, q.x - 20 if q.back else q.x + 32, -34 if q.back else 52, c, q.state in (MUTE, CUT, PAUSED, UNUSED))
         rows = [q for q in self.places if q.row is not None and q.x != 735]
         for q in sorted((q for q in self.places if q.row is not None and not q.back), key=lambda a: a.x):
             if q.x == 735:
@@ -462,7 +465,7 @@ class CityCanvas(QWidget):
             p.drawRect(r)
             f = theme.ui_font(9.6, True)
             p.setFont(f)
-            p.setPen(QColor(theme.DIM if q.state in (CUT, PAUSED) else theme.TEXT))
+            p.setPen(QColor(theme.DIM if q.state in (CUT, PAUSED, UNUSED) else theme.TEXT))
             p.drawText(QRectF(r.left(), r.top() + 4, r.width(), 17), Qt.AlignmentFlag.AlignCenter,
                        ascii_elide(q.title, QFontMetricsF(f), r.width() - 12))
             p.setFont(theme.ui_font(9.0))
@@ -481,7 +484,7 @@ class CityCanvas(QWidget):
         todo = []                               # (depth, draw) so that near cars cover far ones
         bridge = st["has_bridge"]
         for n, q in enumerate(q for q in self.places if q.row is not None):
-            if q.state == PAUSED or (q.row.local and q.x != 735):
+            if q.state in (PAUSED, UNUSED) or (q.row.local and q.x != 735):
                 continue
             ex = q.x
             legs = [200.0, 300.0, ex - 575.0, 90.0 if q.back else 200.0]

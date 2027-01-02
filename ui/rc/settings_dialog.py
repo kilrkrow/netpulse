@@ -15,7 +15,8 @@ from core.location import (CUSTOM_FIELD_LABELS, CUSTOM_FIELDS, LITE_SIGNUP_URL, 
 from core.secrets import KeyringSecretStore, SecretStoreError
 
 from core.rc.model import DISH_LABEL_MAX, SEG_DISH, SEG_GATEWAY, SEG_INTERNET, SEGMENT_NAMES
-from core.rc.settings import GRAPH_POINTS, PING_INTERVAL_MS, PING_TIMEOUT_MS
+from core.rc.settings import (GRAPH_POINTS, PING_INTERVAL_MS, PING_TIMEOUT_MS, STALE_REMOVE_MIN, STALE_TCP_S,
+                              STALE_UDP_OPEN_S, STALE_UDP_S)
 from ui.rc import theme
 
 
@@ -94,6 +95,23 @@ class SettingsDialog(QDialog):
         ph.addWidget(self.prog_stop)
         form.addRow("Watched programs", pw)
         self._fill_programs()
+        form.addRow(self._section("STALE TRAFFIC"))
+        self.stale_remove = QCheckBox("Automatically remove stale traffic")
+        self.stale_remove.setChecked(s.stale_remove)
+        form.addRow("", self.stale_remove)
+        self.stale_remove_min = self._spin(STALE_REMOVE_MIN, s.stale_remove_min, " min")
+        self.stale_remove_min.setEnabled(s.stale_remove)
+        self.stale_remove.toggled.connect(self.stale_remove_min.setEnabled)
+        form.addRow("Remove after", self.stale_remove_min)
+        self.stale_tcp_s = self._spin(STALE_TCP_S, s.stale_tcp_s, " s")
+        form.addRow("TCP is stale after", self.stale_tcp_s)
+        self.stale_udp_s = self._spin(STALE_UDP_S, s.stale_udp_s, " s")
+        form.addRow("UDP is stale after", self.stale_udp_s)
+        self.stale_udp_open_s = self._spin(STALE_UDP_OPEN_S, s.stale_udp_open_s, " s")
+        form.addRow("UDP, port still open", self.stale_udp_open_s)
+        form.addRow("", self._hint("Traffic is stale when the program closed the connection or, for UDP, went quiet. A removed "
+                                   "row loses its history and comes back if the program connects again. Pinned rows and rows "
+                                   "whose hops you show are never removed."))
         form.addRow(self._section("PINGS AND GRAPH"))
         self.ping_interval = self._spin(PING_INTERVAL_MS, s.ping_interval_ms, " ms")
         form.addRow("Interval", self.ping_interval)
@@ -441,6 +459,9 @@ class SettingsDialog(QDialog):
         s.auto_identify_hops = self.autoid.isChecked()
         s.watch_dns, s.watch_handoff = self.watch_dns.isChecked(), self.watch_handoff.isChecked()
         s.show_ports = self.show_ports.isChecked()
+        s.stale_remove = self.stale_remove.isChecked()
+        for name in ("stale_remove_min", "stale_tcp_s", "stale_udp_s", "stale_udp_open_s"):
+            setattr(s, name, int(getattr(self, name).value()))
         s.ping_interval_ms = int(self.ping_interval.value())
         s.ping_timeout_ms = int(self.ping_timeout.value())
         s.graph_points = int(self.graph_points.value())

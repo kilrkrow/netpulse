@@ -7,8 +7,8 @@ import time
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, QStringListModel, Signal
-from PySide6.QtGui import QAction, QColor, QPainter, QPen
-from PySide6.QtWidgets import (QButtonGroup, QCompleter, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy,
+from PySide6.QtGui import QAction, QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QCompleter, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy,
                                QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from core.rc.model import KIND_DEGRADED, KIND_OUTAGE, Verdict
@@ -54,6 +54,7 @@ class VerdictPanel(Panel):
     add_requested = Signal(str)
     lookup_requested = Signal(str)
     view_changed = Signal(str)
+    stale_toggled = Signal(bool)
     more_menu = Signal(object)                  # a QMenu the window fills (screenshots, export)
 
     def __init__(self, parent=None):
@@ -83,7 +84,17 @@ class VerdictPanel(Panel):
         theme.style(self.meta, theme.mono(8.2), theme.DIM)
         mid.addWidget(self.headline)
         mid.addWidget(self.explain)
-        mid.addWidget(self.meta)
+        line = QHBoxLayout()                    # always in view, and beside nothing else
+        line.addWidget(self.meta)
+        line.addStretch()
+        self.stale = QCheckBox("Hide stale traffic")
+        theme.style(self.stale, theme.ui_font(9.2), theme.DIM)
+        self.stale.setToolTip("Leave out rows whose program has closed the connection. Pinned rows and rows whose hops you "
+                              "show stay.")
+        self.stale.toggled.connect(self.stale_toggled)
+        self.stale.hide()
+        line.addWidget(self.stale)
+        mid.addLayout(line)
         self.evidence = QTextBrowser()
         self.evidence.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.evidence.setStyleSheet(f"QTextBrowser {{ background: {theme.PANEL_HI}; border: 1px solid {theme.BORDER}; }}")
@@ -191,6 +202,15 @@ class VerdictPanel(Panel):
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
 
+    def set_stale(self, offered: bool, hide: bool, count: int) -> None:
+        """Offered while a program is watched; the number says how many rows it is about."""
+        self.stale.setVisible(offered and not self._simple)
+        self.stale.setText(f"Hide stale traffic ({count})" if count else "Hide stale traffic")
+        if self.stale.isChecked() != hide:
+            self.stale.blockSignals(True)
+            self.stale.setChecked(hide)
+            self.stale.blockSignals(False)
+
     def set_recent(self, items: List[str]) -> None:
         self._recent.setStringList(items)
 
@@ -219,6 +239,10 @@ class VerdictPanel(Panel):
         if v.kind in (KIND_OUTAGE, KIND_DEGRADED) and v.since_ts:
             bits.append(f"SINCE {fmt_time(v.since_ts)[11:]} ({fmt_duration(max(0.0, now - v.since_ts))})")
         bits.append(f"COMPARED ACROSS {v.compared} PATHS" if v.compared > 1 else "BASED ON THIS PC'S OWN PROBES")
+        room = self.evidence.width() - (self.stale.sizeHint().width() + 12 if self.stale.isVisible() else 0)
+        fm = QFontMetrics(theme.mono(8.2))
+        while len(bits) > 2 and fm.horizontalAdvance("   |   ".join(bits)) > room:
+            bits.pop()                          # an outage in the smallest window; the evidence counts the paths too
         self.meta.setText("   |   ".join(bits))
         rows = []
         for e in v.evidence:

@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, List, Optional
 
 from core.rc.ipclass import CAT_CGNAT, CAT_LINK_LOCAL, CAT_LOOPBACK, CAT_PRIVATE, classify_ip, parse_ip
 from core.rc.model import (ORIGIN_MAIN, ORIGIN_USER, ROW_MAIN, SEG_INTERNET, HopView, PathSnapshot, RowView, Sample)
-from core.rc.names import display_name, resolve
+from core.rc.names import display_name, program_title, resolve
 from core.rc.probe import ProbeConfig, ProbeEngine, Prober
 
 MAX_TRACED = 5              # traced paths, the main one included
@@ -39,6 +39,13 @@ class RowSpec:
     paused: bool = False
     program: str = ""
     ports: List[str] = field(default_factory=list)
+    label: str = ""                       # see RowView
+    what: str = ""
+    keep: bool = False
+    closed_ts: Optional[float] = None
+    reopened_ts: Optional[float] = None
+    exited: bool = False
+    renamed: bool = False
 
     def to_settings(self) -> dict:
         # a path NetPulse opened by itself is a reaction to trouble, not a choice to keep
@@ -111,7 +118,8 @@ class PathSet:
             return r.spec if r else None
 
     def add(self, host: str, name: str = "", origin: str = ORIGIN_USER, traced: bool = False, paused: bool = False,
-            program: str = "", ports: Optional[List[str]] = None, rid: Optional[str] = None) -> Optional[RowSpec]:
+            program: str = "", ports: Optional[List[str]] = None, rid: Optional[str] = None, label: str = "",
+            what: str = "") -> Optional[RowSpec]:
         """Add a destination (or return the row that already watches it). None when the list is full."""
         rid = rid or row_id(host)
         with self._lock:
@@ -119,10 +127,10 @@ class PathSet:
                 spec = self._rows[rid].spec
                 spec.ports = sorted(set(spec.ports) | set(ports or []))
                 return spec
-            if len(self._rows) >= MAX_ROWS:
+            if sum(1 for r in self._rows.values() if r.spec.closed_ts is None) >= MAX_ROWS:
                 return None
             spec = RowSpec(rid, host, name or display_name(host), origin, False, False, paused, program,
-                           list(ports or []))
+                           list(ports or []), label, what)
             self._rows[rid] = _Row(spec)
         if traced:
             self.show_hops(rid)
@@ -140,17 +148,52 @@ class PathSet:
             if row:
                 row.spec.paused = paused
                 if row.engine:
-                    row.engine.set_paused(paused)
+                    row.engine.set_paused(paused or row.spec.closed_ts is not None)
+
+    def close(self, rid: str, ts: float) -> None:
+        """The program has no connection here any more (the last sign was at `ts`): keep the history, stop pinging."""
+        spec = self.spec(rid)
+        if spec is None or spec.closed_ts is not None:
+            return
+        if spec.auto_traced:                 # opened because of trouble, not because the user asked
+            self.hide_hops(rid)
+        with self._lock:
+            row = self._rows.get(rid)
+            if row:
+                row.spec.closed_ts = ts
+                if row.engine:
+                    row.engine.set_paused(True)
+
+    def reopen(self, rid: str) -> None:
+        """Connected again: the same row goes on. What was measured before is history and is not judged again."""
+        spec = self.spec(rid)
+        if spec is None or spec.closed_ts is None:
+            return
+        if spec.traced and self.traced_count() >= MAX_TRACED:      # its place was taken meanwhile
+            self.hide_hops(rid)
+        with self._lock:
+            row = self._rows.get(rid)
+            if row:
+                row.spec.closed_ts, row.spec.exited, row.spec.reopened_ts = None, False, self.clock()
+                if row.engine:
+                    row.engine.set_paused(row.spec.paused)
+
+    def set_keep(self, rid: str, keep: bool) -> None:
+        spec = self.spec(rid)
+        if spec is not None:
+            spec.keep = keep
 
     def rename(self, rid: str, name: str) -> None:
         with self._lock:
             row = self._rows.get(rid)
             if row:
-                row.spec.name = name.strip() or display_name(row.spec.host)
+                s = row.spec
+                s.name = name.strip() or (program_title(s.program) if s.program else display_name(s.host))
+                s.renamed = bool(name.strip())
 
     def traced_count(self) -> int:
         with self._lock:
-            return 1 + sum(1 for r in self._rows.values() if r.spec.traced)
+            return 1 + sum(1 for r in self._rows.values() if r.spec.traced and r.spec.closed_ts is None)
 
     def show_hops(self, rid: str, auto: bool = False) -> str:
         """Promote a row to traced. Returns "" or the reason it cannot be traced."""
@@ -164,6 +207,8 @@ class PathSet:
                 return "Hops can only be shown for IPv4 addresses. This one is still pinged end to end."
             if self.traced_count() >= MAX_TRACED:
                 return f"NetPulse traces {MAX_TRACED} paths at most. Hide another row's hops first."
+            if row.spec.closed_ts is not None:
+                return "That connection is closed. Its hops can be shown when the program connects again."
             row.spec.traced, row.spec.auto_traced = True, auto
         return ""
 
@@ -230,7 +275,7 @@ class PathSet:
     def run_once(self) -> None:
         """Probe every ping-only row once. With a pool each row runs on its own, so a dead one never slows the rest."""
         with self._lock:
-            rows = [r for r in self._rows.values() if not r.spec.paused and not r.busy]
+            rows = [r for r in self._rows.values() if not r.spec.paused and r.spec.closed_ts is None and not r.busy]
             for r in rows:
                 r.busy = True
         for r in rows:
@@ -328,11 +373,16 @@ class PathSet:
                        local=classify_ip(main.target) in LOCAL_CATEGORIES)]
         by_ttl = {h.ttl: h for h in main_hops}
         with self._lock:
+            many = Counter(s.program.lower() for s in (r.spec for r in self._rows.values()) if s.program)
             for r in self._rows.values():
                 s = r.spec
-                v = RowView(s.id, s.host, s.name, r.ip, s.origin, s.traced, s.auto_traced, s.paused,
+                name = s.name                # a program with several servers: say which one
+                if s.label and not s.renamed and many[s.program.lower()] > 1:
+                    name = f"{name} ({s.label})"
+                v = RowView(s.id, s.host, name, r.ip, s.origin, s.traced, s.auto_traced, s.paused,
                             bool(r.ip) and classify_ip(r.ip) in LOCAL_CATEGORIES, s.program, list(s.ports),
-                            error=r.error)
+                            error=r.error, label="" if s.renamed else s.label, what=s.what, keep=s.keep,
+                            closed_ts=s.closed_ts, exited=s.exited)
                 if s.traced and r.snap is not None and r.snap.target == r.ip:
                     hops = [h for h in r.snap.hops if h.ttl >= 1]
                     r.shared = shared_prefix(main_hops, hops)
@@ -343,6 +393,8 @@ class PathSet:
                     v.target = HopView(ttl=0, ip=r.ip or s.host, segment=SEG_INTERNET, is_target=True,
                                        samples=list(r.samples), ever_ok=r.ever_ok, total_sent=r.total_sent)
                 v.target.paused = s.paused
+                for h in [h for h in v.hops if h.ttl > v.shared] + [v.target]:
+                    h.closed, h.judge_from = v.closed, s.reopened_ts
                 out.append(v)
         return out
 
@@ -356,7 +408,7 @@ def trunk_length(rows: List[RowView], handoff_ttl: Optional[int] = None) -> int:
     routers = [h for h in main if not h.is_target]
     if not routers:
         return 0
-    others = [r.shared for r in rows[1:] if r.mapped and not r.local and r.shared >= 1]
+    others = [r.shared for r in rows[1:] if r.mapped and not r.local and not r.closed and r.shared >= 1]
     if others:
         return min(min(others), routers[-1].ttl)
     if handoff_ttl:

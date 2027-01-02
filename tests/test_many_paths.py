@@ -9,13 +9,15 @@ from core.rc import conns as C
 from core.rc.actions import (HOP, PC, ROW, SEGMENT, TRUNK, VERBS, find_object, hop_key, pc_key, row_key, segment_key,
                              trunk_key, verbs_for)
 from core.rc.conns import Conn, ConnSource, group_servers, same_program
-from core.rc.crosspath import promotable
+from core.rc.crosspath import far_state, promotable
 from core.rc.db import Database
 from core.rc.describe import facts_of, inspector_title, trace_of
-from core.rc.model import (KIND_DEGRADED, KIND_HEALTHY, KIND_OUTAGE, SEG_DISH, SEG_INTERNET, HopView)
+from core.rc.model import (KIND_DEGRADED, KIND_HEALTHY, KIND_OUTAGE, SEG_DISH, SEG_INTERNET, HopView,
+                           PathSnapshot, Sample)
 from core.rc.multipath import MAX_ROWS, MAX_TRACED, PathSet, find_handoff, shared_prefix
 from core.rc.names import clean_host, program_title
-from core.rc.progwatch import GONE_S, MAX_SERVERS, ProgramWatcher, server_label
+from core.rc.progwatch import MAX_CLOSED, MAX_SERVERS, Limits, ProgramWatcher, server_label
+from core.rc.rowgroups import FOLD_S, ago, arrange
 from core.rc.settings import SettingsStore
 from core.rc.sim import SIM_GAME, resolve_scenario
 from core.rc.simple_text import road_state, road_text, simple_verdict
@@ -194,18 +196,215 @@ def watcher():
     return ps, src, ProgramWatcher(ps, src, clock=ps.clock, name_fn=lambda ip: "login.example.net")
 
 
-def test_program_rows_come_and_go():
+def tcp(*ips, pid=7):
+    return [Conn(pid, ip, 443, "TCP", 1, 1.0) for ip in ips]
+
+
+def watched(ips=("203.0.113.5", "203.0.113.6")):
     ps, src, w = watcher()
-    a, b = Conn(7, "203.0.113.5", 443, "TCP", 1, 1.0), Conn(7, "203.0.113.6", 443, "TCP", 1, 1.0)
-    src.now = [a]
+    src.now = tcp(*ips)
     w.watch("Game.exe", src.servers("Game.exe"))
-    assert [(s.host, s.name) for s in ps.specs()] == [("203.0.113.5", "Game")]
-    src.now = [b]                                                   # the match server after the lobby
+    return ps, src, w
+
+
+def later(ps, w, seconds, step=2.0):
+    end = ps.clock.t + seconds
+    while ps.clock.t < end:
+        ps.clock.t += step
+        w.run_once()
+
+
+MAIN = PathSnapshot(0.0, "1.1.1.1", [HopView(1, "192.168.1.1", "gateway"), HopView(2, "1.1.1.1", "internet", is_target=True)])
+
+
+def views(ps):
+    MAIN.ts = ps.clock.t
+    return {v.host: v for v in ps.views(MAIN)[1:]}
+
+
+def test_a_closed_connection_keeps_its_row_but_is_not_pinged():
+    ps, src, w = watched()
+    a, b = [ps.spec(w.row_id("Game.exe", f"203.0.113.{i}")) for i in (5, 6)]
+    ps.run_once()
+    src.now = tcp("203.0.113.6")
+    later(ps, w, 8)
+    assert a.closed_ts is None, "a program that reconnects right away does not flicker"
+    t = ps.clock.t - 8
+    later(ps, w, 6)
+    assert a.closed_ts == t and b.closed_ts is None and not a.exited
+    ps.run_once()
+    v = views(ps)
+    assert (v[a.host].target.total_sent, v[b.host].target.total_sent) == (1, 2)
+    later(ps, w, 3600, 60)
+    assert a.id in {s.id for s in ps.specs()}, "history is kept until the user or newer rows push it out"
+    src.now = tcp("203.0.113.5", "203.0.113.6")
     w.run_once()
-    assert [(s.host, s.name) for s in ps.specs()] == [("203.0.113.5", "Game"), ("203.0.113.6", "Game (login)")]
-    ps.clock.t += GONE_S + 1
+    assert a.closed_ts is None and ps.spec(a.id) is a and len(views(ps)[a.host].target.samples) == 1
+    ps.run_once()
+    assert len(views(ps)[a.host].target.samples) == 2
+
+
+def test_names_stay_apart_when_rows_come_and_go():
+    ps, src, w = watcher()
+    w.name_fn = lambda ip: {"203.0.113.5": "login.example.net", "203.0.113.6": "login.example.org"}.get(ip, "")
+    src.now = tcp("203.0.113.5")
+    w.watch("Game.exe", src.servers("Game.exe"))
+    assert views(ps)["203.0.113.5"].name == "Game", "one server needs no label"
+    for i in range(6, 12):
+        src.now = tcp(f"203.0.113.{i}")
+        later(ps, w, 20)
+    names = [v.name for v in views(ps).values()]
+    assert names[:3] == ["Game (login)", "Game (login 203.0.113.6)", "Game (203.0.113.7)"] and len(set(names)) == 7
+    ps.rename(w.row_id("Game.exe", "203.0.113.7"), "My match")
+    assert views(ps)["203.0.113.7"].name == "My match"
+
+
+def test_closing_the_program_closes_all_its_rows_at_once():
+    ps, src, w = watched()
+    src._procs = lambda: [(8, "other.exe")]
+    ps.clock.t += 2
     w.run_once()
-    assert [s.host for s in ps.specs()] == ["203.0.113.6"]
+    assert all(v.closed and v.exited for v in views(ps).values())
+    assert [(x.kind, x.text) for x in arrange(list(views(ps).values()), ps.clock.t)][0] == ("group", "Game isn't running")
+    src._procs = lambda: []                                          # Windows gave no list: no conclusion
+    w.run_once()
+    src._procs, src.now = (lambda: [(9, "Game.exe")]), []
+    ps.clock.t += 2
+    w.run_once()
+    assert all(v.closed and not v.exited for v in views(ps).values()), "started again, but not connected yet"
+    src.now = tcp("203.0.113.5", pid=9)
+    w.run_once()
+    assert [v.closed for v in views(ps).values()] == [False, True]
+
+
+def udp_world():
+    ps, src, w = watcher()
+    table = UdpTable(clock=ps.clock)
+    src.udp = table
+    ports = [(7, 50000)]
+    src._sockets = lambda: list(ports)
+
+    def hear():
+        table.feed('{"pid": 7, "ip": "203.0.113.9", "port": 27015, "lport": 50000}')
+    hear()
+    w.watch("Game.exe", src.servers("Game.exe"))
+    return ps, src, w, ports, hear, ps.spec(w.row_id("Game.exe", "203.0.113.9"))
+
+
+def test_udp_counts_as_closed_after_a_minute_of_silence():
+    ps, src, w, ports, hear, spec = udp_world()
+    ports.clear()
+    t = ps.clock.t
+    later(ps, w, 58)
+    assert spec.closed_ts is None
+    later(ps, w, 6)
+    assert spec.closed_ts == t
+
+
+def test_a_quiet_spell_on_an_open_udp_port_does_not_flicker():
+    ps, src, w, ports, hear, spec = udp_world()
+    changes = []
+    for _ in range(12):                                             # a packet every 150 s on a port that stays open
+        later(ps, w, 150)
+        changes.append(spec.closed_ts)
+        hear()
+    assert changes == [None] * 12
+    ports.clear()                                                   # like DNS: a new port for every question
+    shut = 0
+    for _ in range(12):
+        later(ps, w, 150)
+        shut += spec.closed_ts is not None
+        hear()
+        w.run_once()
+        assert spec.closed_ts is None
+    assert shut <= 2, "each return makes NetPulse more patient"
+
+
+def test_without_the_udp_helper_the_port_decides():
+    ps, src, w, ports, hear, spec = udp_world()
+    src.udp = None                                                  # the helper stopped: silence says nothing now
+    later(ps, w, 900, 30)
+    assert spec.closed_ts is None
+    ports.clear()
+    later(ps, w, 30)
+    assert spec.closed_ts is not None
+
+
+def test_closed_rows_leave_the_verdict_and_are_judged_afresh_when_they_return():
+    ps, src, w = watched()
+    bad = ps._rows[w.row_id("Game.exe", "203.0.113.5")]
+    t = ps.clock.t
+    for i in range(60):
+        bad.samples.append(Sample(t - 60 + i, i < 40, 20.0 if i < 40 else None))
+    bad.ever_ok, bad.total_sent = True, 60
+    row = views(ps)["203.0.113.5"]
+    assert far_state(row).bad
+    src.now = tcp("203.0.113.6")
+    later(ps, w, 20)
+    row = views(ps)["203.0.113.5"]
+    assert row.closed and far_state(row).a is None
+    src.now = tcp("203.0.113.5", "203.0.113.6")
+    w.run_once()
+    row = views(ps)["203.0.113.5"]
+    assert not row.closed and not far_state(row).bad and len(row.target.samples) == 60, "old losses are not news"
+
+
+def test_closed_rows_give_way_but_pinned_and_traced_ones_stay():
+    ps, src, w = watched(["203.0.113.1", "203.0.113.2", "203.0.113.3"])
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    assert ps.show_hops(w.row_id("Game.exe", "203.0.113.2")) == ""
+    for i in range(10, 50):
+        src.now = tcp(f"203.0.113.{i}")
+        later(ps, w, 20, 5)
+    left = {s.host for s in ps.specs()}
+    assert {"203.0.113.1", "203.0.113.2"} <= left and "203.0.113.3" not in left
+    assert len(left) <= MAX_CLOSED + 4 and ps.traced_count() == 1, "a closed trace does not use up a place"
+    assert ps.show_hops(w.row_id("Game.exe", "203.0.113.40")) != ""
+
+
+def test_stale_rows_are_removed_when_the_user_wants_that():
+    ps, src, w = watched([f"203.0.113.{i}" for i in range(1, 5)])
+    w.limits_fn = lambda: Limits(tcp_s=30, remove_s=120)
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    ps.show_hops(w.row_id("Game.exe", "203.0.113.2"))
+    src.now = tcp("203.0.113.4")
+    later(ps, w, 28)
+    assert not any(s.closed_ts for s in ps.specs())
+    later(ps, w, 80)
+    assert len(ps.specs()) == 4
+    later(ps, w, 20)
+    assert {s.host[-1] for s in ps.specs()} == {"1", "2", "4"}, "pinned and traced rows stay"
+    src.now = tcp("203.0.113.3", "203.0.113.4")
+    w.run_once()
+    assert ps.spec(w.row_id("Game.exe", "203.0.113.3")).closed_ts is None, "removed, not banned"
+
+
+def test_hiding_stale_rows():
+    ps, src, w = watched([f"203.0.113.{i}" for i in range(1, 4)])
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    src.now = tcp("203.0.113.3")
+    later(ps, w, 20)
+    lines = arrange(ps.views(MAIN), ps.clock.t + FOLD_S, hide=True)
+    assert [x.row.host[-1] for x in lines if x.kind == "row"][1:] == ["1", "3"] and lines[1].note.endswith("(hidden)")
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), False)
+    src.now = []
+    later(ps, w, 20)
+    assert len(arrange(ps.views(MAIN), ps.clock.t, hide=True)) == 1, "nothing left to head"
+
+
+def test_old_closed_rows_fold_into_one_line():
+    ps, src, w = watched([f"203.0.113.{i}" for i in range(1, 6)])
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    src.now = tcp("203.0.113.5")
+    later(ps, w, 60)
+    rows = ps.views(MAIN)
+    lines = arrange(rows, ps.clock.t)
+    assert [x.kind for x in lines] == ["row", "group"] + ["row"] * 5 and lines[1].note == "1 open, 4 closed"
+    now = ps.clock.t + FOLD_S
+    lines = arrange(rows, now)
+    assert [x.kind for x in lines] == ["row", "group", "row", "row", "fold"] and lines[-1].text == "3 closed"
+    assert len(arrange(rows, now, {lines[-1].key})) == 8
+    assert [ago(s) for s in (5, 120, 3600, 7500)] == ["just now", "2 min ago", "1 h ago", "2 h 5 min ago"]
 
 
 def test_a_removed_server_stays_away_and_unticked_ones_are_never_added():

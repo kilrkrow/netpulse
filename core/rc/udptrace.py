@@ -27,7 +27,7 @@ SESSION = "NetPulseUdpTrace"
 PROVIDER = "7dd42a49-5329-4832-8dfd-43d979153a88"     # Microsoft-Windows-Kernel-Network
 UDP_V4 = (42, 43)           # datagram sent / received over IPv4
 UDP_V6 = (58, 59)
-STALE_S = 120.0             # a server not heard from for this long is no longer "connected"
+STALE_S = 60.0              # a server not heard from for this long is no longer listed as connected
 REPORT_EVERY_S = 5.0
 
 Endpoint = Tuple[int, str, int, int]                  # pid, remote address, remote port, local port
@@ -77,7 +77,7 @@ class UdpTable:
     def conns(self) -> List[Conn]:
         now = self.clock()
         with self._lock:
-            return [Conn(pid, ip, port, "UDP", lport, first) for (pid, ip, port, lport), (first, last) in
+            return [Conn(pid, ip, port, "UDP", lport, first, last) for (pid, ip, port, lport), (first, last) in
                     self._seen.items() if now - last <= STALE_S]
 
     def programs_heard(self) -> int:
