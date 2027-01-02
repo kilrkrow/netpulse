@@ -68,6 +68,7 @@ SIM_WORLD: Dict[str, List[Tuple[str, float]]] = {
     "198.51.100.120": SIM_TRUNK + [("198.51.100.66", 29.0), ("198.51.100.120", 34.0)],
     "203.0.113.77": SIM_TRUNK + [("198.51.100.57", 27.0), ("203.0.113.77", 41.0)],
     "192.0.2.140": SIM_TRUNK + [("192.0.2.140", 23.5)],
+    **{f"198.51.100.{n}": SIM_TRUNK + [(f"198.51.100.{n}", 20.0 + n % 7)] for n in range(131, 136)},
 }
 SIM_NAMES = {"files.example.net": "192.0.2.80", "fra-07.match.example.net": SIM_GAME, "call.example.net": "192.0.2.24"}
 SIM_RDNS = {SIM_GAME: "fra-07.match.example.net", "192.0.2.24": "call.example.net", "192.0.2.80": "files.example.net",
@@ -125,6 +126,8 @@ SCENARIOS: Dict[str, Scenario] = {s.name: s for s in [
     Scenario("starlink-drop", "Six destinations; the Starlink link they all share goes down",
              _WORLD_SILENT + [Effect("down", 2, -55, FOREVER)], 320, True),
     Scenario("many-paths", "Six destinations, all healthy", list(_WORLD_SILENT), 320, True),
+    Scenario("app-closes", "A chat program closes some of its connections; a game was closed a few minutes ago",
+             list(_WORLD_SILENT), 900, True),
 ]}
 
 # Scenario aliases accepted on the command line.

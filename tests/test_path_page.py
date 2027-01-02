@@ -30,7 +30,7 @@ def app():
     a.setStyleSheet("")
 
 
-@pytest.mark.parametrize("scenario", ["game-loss", "starlink-drop", "many-paths", "healthy", "gateway-outage", "measuring"])
+@pytest.mark.parametrize("scenario", ["game-loss", "starlink-drop", "many-paths", "app-closes", "healthy", "gateway-outage", "measuring"])
 @pytest.mark.parametrize("size", [(1440, 926), (960, 690)])
 def test_all_views_draw(app, tmp_path, monkeypatch, scenario, size):
     with running(tmp_path, monkeypatch, scenario, size) as (rt, win, page):
@@ -268,3 +268,27 @@ def test_a_program_without_servers_is_watched_and_the_page_says_so(app, tmp_path
         page.add_program("SoloQuest.exe")
         assert "Watching Solo Quest" in page.verdict.hint.text()
         assert "SoloQuest.exe" in rt.ctl.programs.programs()
+
+
+def test_closed_connections_fold_and_open_in_both_views(app, tmp_path, monkeypatch):
+    with running(tmp_path, monkeypatch, "app-closes") as (rt, win, page):
+        def heads():
+            return [t.text for t in page.path.tiles if t.kind == "head"]
+        fold = tile(page, "fold|chatapp")
+        before = len(heads())
+        assert fold.text == "3 closed" and len(set(heads())) == before
+        assert any("isn't running" in t for _r, t, _c in page.path._texts)
+        closed = next(t for t in page.path.tiles if t.kind == "head" and t.row.closed)
+        assert not any(t.kind == "button" and t.row.id == closed.row.id for t in page.path.tiles)
+        click(page, "fold|chatapp")
+        assert len(heads()) == before + 3
+        page.set_view("compact")
+        assert sum(1 for ln in page.compact.lines if ln[6] == "CLOSED") == 5
+        page.compact.fold_toggled.emit("fold|chatapp")
+        assert sum(1 for ln in page.compact.lines if ln[6] == "CLOSED") == 2
+        page.run("keep_row", closed.key)
+        assert rt.ctl.paths.spec(closed.row.id).keep and page.build_menu(closed.key).actions()
+        page.select(closed.key)
+        assert page.detail.cells["LAST"].grab() and "closed its connection" in page.detail.note.text()
+        page.set_view("simple")
+        page.simple.grab()

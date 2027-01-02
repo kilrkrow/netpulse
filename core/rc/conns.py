@@ -37,6 +37,7 @@ class Conn:
     proto: str = "TCP"                    # "TCP" | "UDP"
     local_port: int = 0
     opened_ts: Optional[float] = None     # epoch seconds, when known
+    last_ts: Optional[float] = field(default=None, compare=False)     # UDP: when it was last heard; TCP: None, open now
 
 
 @dataclass
@@ -58,6 +59,10 @@ class Server:
     @property
     def ports(self) -> List[str]:
         return [f"{p} {pr}" for p, pr in sorted({(c.port, c.proto) for c in self.conns})]
+
+    def last_ts(self, now: float) -> float:
+        """When there was last a sign of a connection: now for TCP, the last datagram for UDP."""
+        return max((now if c.last_ts is None else c.last_ts for c in self.conns), default=now)
 
     @property
     def has_udp(self) -> bool:
@@ -95,6 +100,16 @@ class ProgramInfo:
     name: str
     window: bool = False                  # has a window on screen: most likely what the user is looking for
     servers: int = 0
+
+
+@dataclass
+class ProgramState:
+    """One look at a watched program."""
+
+    running: bool
+    servers: List[Server] = field(default_factory=list)
+    udp_ports: Set[int] = field(default_factory=set)      # its own open UDP ports
+    hears_udp: bool = False               # the helper is on, so silence means something
 
 
 @dataclass
@@ -311,13 +326,23 @@ class ConnSource:
         return sorted(names.values(), key=str.lower)
 
     def servers(self, program: str) -> List[Server]:
-        pids: Set[int] = {pid for pid, name, *_ in self._procs() if same_program(name, program)}
+        st = self.state(program)
+        return st.servers if st else []
+
+    def state(self, program: str) -> Optional[ProgramState]:
+        """None when Windows gave no list of processes: nothing can be concluded from that."""
+        procs = self._procs()
+        if not procs:
+            return None
+        pids: Set[int] = {pid for pid, name, *_ in procs if same_program(name, program)}
+        udp = self.udp
         if not pids:
-            return []
+            return ProgramState(False, hears_udp=udp is not None)
         conns = [c for c in self._tcp() if c.pid in pids]
-        if self.udp is not None:
-            conns += [c for c in self.udp.conns() if c.pid in pids]
-        return group_servers(conns)
+        if udp is not None:
+            conns += [c for c in udp.conns() if c.pid in pids]
+        return ProgramState(True, group_servers(conns), {port for pid, port in self._sockets() if pid in pids},
+                            udp is not None)
 
     def running(self, program: str) -> bool:
         return any(same_program(name, program) for _pid, name, *_ in self._procs())
@@ -342,3 +367,34 @@ class SimConnSource(ConnSource):
 
     def conns(self) -> List[Conn]:
         return self._u
+
+
+class SimClosingSource(SimConnSource):
+    """Adds a chat program whose connections come and go, and a game that was closed a while ago. Times are seconds
+    relative to the start of the live part; None means it goes on."""
+
+    CHAT, GAME = "ChatApp.exe", "EmberReach.exe"
+    PLAN = [("198.51.100.120", 443, "TCP", -900, None), ("192.0.2.140", 443, "TCP", -900, None),
+            ("203.0.113.77", 19304, "UDP", -900, -260), ("198.51.100.131", 443, "UDP", -850, None),
+            ("198.51.100.132", 443, "TCP", -860, -130), ("198.51.100.133", 443, "TCP", -880, -700),
+            ("198.51.100.134", 443, "TCP", -890, -760), ("198.51.100.135", 443, "UDP", -895, -790)]
+
+    def __init__(self, clock=time.time, origin: float = 0.0):
+        super().__init__(clock)
+        self._clock, self._origin = clock, origin
+        self.udp = self
+        self._tcp = lambda: self._now("TCP")
+        self._procs = lambda: [(5100, self.CHAT, 1), (4300, "Browser.exe", 1)] + \
+            ([(4242, self.GAME, 1)] if self._clock() - self._origin < -200 else [])
+        self._sockets = list
+
+    def _now(self, proto: str) -> List[Conn]:
+        t = self._clock() - self._origin
+        out = [Conn(5100, ip, port, proto, 50100 + i, self._origin + a) for i, (ip, port, pr, a, b) in
+               enumerate(self.PLAN) if pr == proto and a <= t and (b is None or t < b)]
+        if proto == "UDP":
+            out.append(Conn(4242, "203.0.113.50", 27015, "UDP", 50200, self._origin - 900))
+        return out
+
+    def conns(self) -> List[Conn]:
+        return self._now("UDP")

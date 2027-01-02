@@ -11,8 +11,8 @@ from core.rc.model import (KIND_DEGRADED, KIND_HEALTHY, KIND_MEASURING, KIND_OUT
                            SEG_GATEWAY, SEG_PC, PathSnapshot, RowView, Verdict)
 from core.rc.verdict import STATE_DOWN, STATE_LOSSY, STATE_MEASURING, STATE_SILENT
 
-CLEAR, LOSSY, SLOW, CLOSED, MUTE, CUT, PAUSED, WAITING = ("clear", "lossy", "slow", "closed", "mute", "cut", "paused",
-                                                         "waiting")
+CLEAR, LOSSY, SLOW, CLOSED, MUTE, CUT, PAUSED, WAITING, UNUSED = ("clear", "lossy", "slow", "closed", "mute", "cut", "paused",
+                                                                 "waiting", "unused")
 
 
 def one_in(loss_pct: float) -> str:
@@ -24,6 +24,8 @@ def one_in(loss_pct: float) -> str:
 
 def road_state(row: RowView) -> Tuple[str, str]:
     """(state, the few words under its building)."""
+    if row.closed:
+        return UNUSED, "program not running" if row.exited else "not in use now"
     if row.paused:
         return PAUSED, "paused"
     if row.cut_ttl is not None and not row.local:
@@ -145,6 +147,8 @@ def road_text(o: Optional[PathObject], snap: PathSnapshot, v: Verdict) -> Tuple[
             return t, "This place never says whether a car arrived. That is its choice, not a fault: the road is most likely open."
         if state == CUT:
             return t, "Nobody can tell right now. The road is closed earlier on, so no car gets that far."
+        if state == UNUSED:
+            return t, "Nobody drives there right now, so NetPulse sends no cars either. It starts again by itself."
         if state == PAUSED:
             return t, "You asked NetPulse not to send cars here."
         return t, "The first cars are on their way."

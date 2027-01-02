@@ -66,6 +66,8 @@ class DetailPanel(Panel):
         quiet = not t.hop.ever_ok
         if t.cut:
             self.cells["LAST"].set_value("CUT OFF", theme.DIM)
+        elif t.hop.closed:
+            self.cells["LAST"].set_value("CLOSED", theme.DIMMER)
         elif t.hop.paused:
             self.cells["LAST"].set_value("PAUSED", theme.DIMMER)
         elif quiet:
@@ -98,6 +100,8 @@ class DetailPanel(Panel):
         self.graph.set_series(series, snap.ts, interval_s=interval_s)
         if t.cut:
             notes.append("Cut off by the break on the shared trunk, not faulty itself.")
+        elif t.hop.closed:
+            notes.append("Not being pinged: the program closed its connection.")
         elif quiet and t.hop.total_sent >= 8:
             notes.append("It does not answer pings. That is not a fault.")
         elif t.hop.paused:

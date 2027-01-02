@@ -108,7 +108,7 @@ def drop_outage_runs(samples: List, down_n: int) -> List:
 def assess_hop(h: HopView, cfg: VerdictConfig) -> HopAssessment:
     if h.paused and not h.is_target:          # not probed on purpose: carries no information, like a silent router
         return HopAssessment(h, STATE_SILENT, compute_stats([]))
-    samples = h.samples
+    samples = h.judged
     win = drop_outage_runs(samples, cfg.down_n)[-cfg.window:]
     st = compute_stats(win)
     if st.consec_fail >= cfg.down_n:       # a long outage fills the window: take the true tail from the full history
@@ -132,7 +132,7 @@ def assess_hop(h: HopView, cfg: VerdictConfig) -> HopAssessment:
         if a.lossy:
             a.state = STATE_LOSSY
     # latency vs the hop's own baseline
-    older = samples[:-cfg.window] if len(samples) > cfg.window else []
+    older = h.samples[:len(h.samples) - min(len(samples), cfg.window)]
     base_rtts = [s.rtt_ms for s in older if s.ok and s.rtt_ms is not None]
     if len(base_rtts) >= cfg.baseline_min:
         a.baseline_ms = _median(base_rtts)

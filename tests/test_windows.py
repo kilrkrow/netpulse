@@ -102,6 +102,8 @@ def test_open_udp_ports_are_seen_without_administrator_rights():
         s = socket.socket(fam, socket.SOCK_DGRAM)
         s.bind((ip, 0))
         assert (os.getpid(), s.getsockname()[1]) in udp_sockets()
+        st = ConnSource().state(os.path.basename(sys.executable))
+        assert st.running and s.getsockname()[1] in st.udp_ports
         s.close()
     assert isinstance(window_pids(), set)
     me = os.path.basename(sys.executable)

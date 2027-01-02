@@ -243,10 +243,16 @@ comic is inspiration for tone only; all art is original.
 - **Two tabs**: Path and Outages. The outage log stays a tab. Settings, screenshots, CSV and the report moved into the
   top right corner of the Path page and its Copy report menu, so the icon dock is gone.
 - **Views** are chosen by hand (Technical, Compact, Simple) and remembered. Nothing switches by itself.
-- **Limits**: 5 traced paths (the main one included), 40 destinations, 12 rows per program.
+- **Limits**: 5 traced paths (the main one included), 40 destinations, 12 rows in use per program. Closed rows do not count; the 20 newest per program are kept.
 - **A failing ping-only row shows its hops by itself**, unless the whole connection is in trouble. That choice is not saved.
-- **Programs**: a watched program is remembered across restarts. A server's row goes away 10 minutes after its last
-  connection closed. Servers that were unticked or removed do not come back. Addresses on your own network are not added.
+- **Programs**: a watched program is remembered across restarts. With several servers, its rows stand
+  under one heading and are named by their role (from the reverse name) or else their address. Servers that were unticked or removed do not come back. Addresses on your own network are not added.
+- **Closed connections** (`core/rc/progwatch.py`, `core/rc/rowgroups.py`): the row stays, grey, with "closed 2 min ago". It is
+  not pinged and not judged, and continues with its history when the program reconnects; losses from before are not judged
+  again. After 10 minutes it folds into one line per program, except when pinned or when the user asked for its hops. When
+  the program exits all its rows close at once and the heading says so. A TCP connection counts as closed 10 seconds after it
+  ended, UDP after 60 seconds of silence, or 180 while the program still holds the port. Each time a row comes back after
+  going quiet its limit doubles (10 minutes at most), so it does not flicker. Without the UDP helper only the port decides.
 - **UDP**: a small separate helper (`core/rc/udptrace.py`) listens to the Windows kernel's network events as administrator,
   after the normal Windows prompt, once per run of NetPulse. NetPulse itself never runs elevated. The helper reads process
   id, address and ports, never contents, and ends with NetPulse.

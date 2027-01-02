@@ -36,6 +36,7 @@ Location in a full lookup comes from the **Location source** in Settings, and on
 - **Add** (top right): a host name, an address or a program. For a program, type a few letters and pick it from the list of running ones. The magnifier in the box looks something up without watching it.
 - **Technical / Compact / Simple**: three drawings of the same data. Compact is a table; ticked rows are drawn together on the graph.
 - **Show hops** on a row traces its whole path (up to 5 paths at once). A row that starts failing shows its hops by itself.
+- **When a program closes a connection**, its row turns grey, is no longer pinged and no longer counts in the verdict. It goes on with its history when the program connects again. After ten minutes closed rows fold into one line per program; click it to open them. Rows you pin (right-click) or whose hops you show stay in view. UDP never says that it ended, so it counts as closed after a minute of silence, or three while the program still holds the port.
 - **Right-click** this PC, a hop, a stretch or a row for its actions; the inspector at the bottom right has the same ones as buttons.
 - **Copy report** has a small menu with the screenshot, CSV and alert-rule actions.
 - **Settings**: ping interval, timeout and graph length, watched programs, DNS watching, lookups and alert rules.

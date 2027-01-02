@@ -1,24 +1,33 @@
 """Keeps one row per server a watched program talks to (Qt-free).
 
-Servers that appear later (the match server after the lobby) get a row by themselves. A server the program has left alone
-for ten minutes loses its row again, so a long session does not fill the screen with old matches.
+Servers that appear later (the match server after the lobby) get a row by themselves. When the program closes its
+connections to a server, the row stays with its history but is marked closed and no longer pinged; it goes on when the
+program connects again. Old closed rows are folded away on screen (core/rc/rowgroups.py).
+
+TCP says when a connection ends. UDP does not: there only silence tells, so a quiet spell has to last before it counts.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Set
 
-from core.rc.conns import ConnSource, Server, same_program
+from core.rc.conns import ConnSource, ProgramState, Server, same_program
 from core.rc.ipclass import CAT_CGNAT, CAT_PRIVATE, classify_ip
 from core.rc.model import ORIGIN_PROGRAM
 from core.rc.names import program_title
 
 POLL_S = 2.0
-GONE_S = 600.0
-MAX_SERVERS = 12            # rows per program: a browser talks to dozens
+MAX_SERVERS = 12            # rows in use per program: a browser talks to dozens
+MAX_CLOSED = 20             # closed rows per program; the oldest give way
+# how long without a sign of life before a connection counts as closed
+TCP_GRACE_S = 10.0          # many programs close a connection and open the next one right away
+UDP_QUIET_S = 60.0          # its UDP port is closed too
+UDP_QUIET_OPEN_S = 180.0    # the program still holds the port, so this may only be a quiet spell
+MAX_QUIET_S = 600.0         # each time a closed row comes back its limit doubles, up to this, so it does not flicker
 
 
 @dataclass
@@ -27,7 +36,9 @@ class Watch:
     keep: bool = True                                   # add servers that show up later
     skip: Set[str] = field(default_factory=set)         # addresses the user unticked or removed
     seen: Dict[str, float] = field(default_factory=dict)    # address -> when a connection to it last existed
-    servers: Dict[str, Server] = field(default_factory=dict)
+    servers: Dict[str, Server] = field(default_factory=dict)        # as of the last look
+    last: Dict[str, Server] = field(default_factory=dict)   # address -> its connections when there last were any
+    back: Dict[str, int] = field(default_factory=dict)      # address -> how often it came back after going quiet
 
 
 def server_label(name: str) -> str:
@@ -125,44 +136,82 @@ class ProgramWatcher:
     def _rows(self, w: Watch) -> List[str]:
         return [s.id for s in self.paths.specs() if s.program and same_program(s.program, w.program)]
 
+    def _spec(self, w: Watch, ip: str):
+        return next((s for s in self.paths.specs() if s.program and s.host == ip and same_program(s.program, w.program)),
+                    None)
+
+    def _label(self, w: Watch, ip: str) -> str:
+        """What tells this server apart from the program's others: its role when its name says one, else its address."""
+        role = server_label(self.name_fn(ip))
+        taken = {s.label for s in self.paths.specs() if s.program and same_program(s.program, w.program)}
+        return ip if not role else f"{role} {ip}" if role in taken else role
+
     def _add(self, w: Watch, s: Server) -> None:
-        w.seen[s.ip], w.servers[s.ip] = self.clock(), s
-        mine = self._rows(w)
-        if any(self.paths.spec(r).host == s.ip for r in mine if self.paths.spec(r)):
-            spec = next(self.paths.spec(r) for r in mine if self.paths.spec(r) and self.paths.spec(r).host == s.ip)
-            spec.ports = s.ports
+        now = self.clock()
+        heard = s.last_ts(now)
+        w.seen[s.ip], w.servers[s.ip], w.last[s.ip] = max(heard, w.seen.get(s.ip, heard)), s, s
+        spec = self._spec(w, s.ip)
+        if spec is not None:
+            spec.ports, spec.what = s.ports, s.what
+            if spec.closed_ts is not None and heard > spec.closed_ts:
+                if not spec.exited:
+                    w.back[s.ip] = w.back.get(s.ip, 0) + 1
+                self.paths.reopen(spec.id)
             return
-        if len(mine) >= MAX_SERVERS:
+        if sum(1 for x in self.paths.specs() if x.program and x.closed_ts is None
+               and same_program(x.program, w.program)) >= MAX_SERVERS:
             return
-        title = program_title(w.program)
-        if mine:
-            title += f" ({server_label(self.name_fn(s.ip)) or len(mine) + 1})"
-        self.paths.add(s.ip, title, ORIGIN_PROGRAM, program=w.program, ports=s.ports,
-                       rid=self.row_id(w.program, s.ip))
+        self.paths.add(s.ip, program_title(w.program), ORIGIN_PROGRAM, program=w.program, ports=s.ports,
+                       rid=self.row_id(w.program, s.ip), label=self._label(w, s.ip), what=s.what)
 
     # ------------------------------------------------------------------ polling
+    def _quiet_limit(self, w: Watch, ip: str, st: ProgramState) -> float:
+        """How long this server may go without a sign of life before its row counts as closed."""
+        last = w.last.get(ip)
+        udp = [c.local_port for c in last.conns if c.proto == "UDP"] if last else []
+        limit = TCP_GRACE_S
+        if udp:
+            held = any(p in st.udp_ports for p in udp)
+            if not st.hears_udp:             # the helper is off: only the port can tell
+                return math.inf if held else TCP_GRACE_S
+            limit = UDP_QUIET_OPEN_S if held else UDP_QUIET_S
+        return min(MAX_QUIET_S, limit * 2 ** min(10, w.back.get(ip, 0)))
+
     def run_once(self) -> None:
-        now = self.clock()
         with self._lock:
             watches = list(self._watches.values())
         for w in watches:
-            found = self.source.servers(w.program)
+            st = self.source.state(w.program)
+            if st is None:
+                continue
             with self._lock:
                 if self._watches.get(self._key(w.program)) is not w:
                     continue
-                w.servers = {s.ip: s for s in found}
-                for s in found:
+                w.servers = {s.ip: s for s in st.servers}
+                for s in st.servers:
                     known = s.ip in w.seen
                     if s.ip in w.skip or not (known or w.keep) or classify_ip(s.ip) in (CAT_PRIVATE, CAT_CGNAT):
                         continue
                     self._add(w, s)
-                for ip, ts in list(w.seen.items()):
-                    if now - ts > GONE_S:
-                        del w.seen[ip]
-                        for rid in self._rows(w):
-                            spec = self.paths.spec(rid)
-                            if spec is not None and spec.host == ip:
-                                self.paths.remove(rid)
+                self._close_quiet(w, st)
+
+    def _close_quiet(self, w: Watch, st: ProgramState) -> None:
+        now = self.clock()
+        mine = {s.host: s for s in self.paths.specs() if s.program and same_program(s.program, w.program)}
+        for ip, ts in list(w.seen.items()):
+            spec = mine.get(ip)
+            if spec is None:
+                if now - ts > MAX_QUIET_S:
+                    for d in (w.seen, w.last, w.back):
+                        d.pop(ip, None)
+            elif spec.closed_ts is None and (not st.running or now - ts > self._quiet_limit(w, ip, st)):
+                self.paths.close(spec.id, ts)
+        for spec in mine.values():
+            spec.exited = not st.running
+        old = sorted((s for s in mine.values() if s.closed_ts is not None and not s.keep and not s.traced),
+                     key=lambda s: -s.closed_ts)
+        for spec in old[MAX_CLOSED:]:
+            self.paths.remove(spec.id)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():

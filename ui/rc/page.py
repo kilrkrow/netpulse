@@ -88,6 +88,8 @@ class PathPage(QWidget):
         self.path.toggle_paused.connect(lambda k: self.run("pause_hop", k))
         self.path.show_hops.connect(lambda rid: self.run("toggle_hops", row_key(rid)))
         self.compact.ticks_changed.connect(self._show_detail)
+        self.compact.opened = self.path.expanded        # closed rows opened in one view are open in the other
+        self.compact.fold_toggled.connect(self._toggle_fold)
         self.inspector.action.connect(self.run)
         self.simple.action.connect(self._simple_action)
         self.set_view(self.settings.value.view, save=False)
@@ -296,6 +298,10 @@ class PathPage(QWidget):
     def _set_label(self, hop: HopView, seg: Optional[str]) -> None:
         self.settings.set_override(f"ip:{hop.ip}" if hop.ip else f"ttl:{hop.ttl}", seg or "")
 
+    def _toggle_fold(self, key: str) -> None:
+        self.path.toggle_fold(key)
+        self._paint()
+
     def _simple_action(self, vid: str, key: str) -> None:
         obj = find_object(key, self._snap) if self._snap is not None else None
         if vid == "alert" and obj is not None and obj.kind == ROW and simple_label(vid, obj).endswith("clears"):
@@ -383,6 +389,10 @@ class PathPage(QWidget):
         self.ctl.save_rows()
         self.redraw()
 
+    def do_keep_row(self, o: PathObject) -> None:
+        self.ctl.paths.set_keep(o.row.id, not o.row.keep)
+        self.redraw()
+
     def do_rename_row(self, o: PathObject) -> None:
         name, ok = QInputDialog.getText(self, "Rename", "Name for this row:", QLineEdit.EchoMode.Normal, o.row.name)
         if ok:
@@ -468,7 +478,7 @@ class PathPage(QWidget):
             return
         for r in snap.rows:
             st = far_state(r)
-            if r.target is None or r.paused or r.cut_ttl is not None or len(r.target.samples) < 10 \
+            if r.target is None or r.idle or r.cut_ttl is not None or len(r.target.samples) < 10 \
                     or st.state in (STATE_SILENT, STATE_MEASURING):
                 continue                            # no information, or the outage notice already covers it
             self.alerts.check(self._stats(r.target), r.name, row_key(r.id), general=r.origin != ORIGIN_MAIN)
@@ -478,7 +488,7 @@ class PathPage(QWidget):
         seen = set()
         for h in [h for r in snap.rows for h in r.hops]:
             t = f"hop|ip:{h.ip}"
-            if t in wanted and t not in seen and not h.paused and len(h.samples) >= 10:
+            if t in wanted and t not in seen and not h.paused and not h.closed and len(h.samples) >= 10:
                 seen.add(t)
                 self.alerts.check(self._stats(h), f"Hop {h.ttl} ({h.ip})", t, general=False)
 
