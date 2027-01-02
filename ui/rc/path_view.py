@@ -273,6 +273,7 @@ class PathView(QScrollArea):
         self._picked = False                    # the user chose something: stop following the verdict
         self._interval = 1.0
         self.show_ports = False
+        self.hide_stale = False
 
     # ------------------------------------------------------------------ data
     def update_data(self, snap: PathSnapshot, verdict: Verdict, interval_s: float = 1.0) -> None:
@@ -416,7 +417,7 @@ class PathView(QScrollArea):
         self.tiles, self._links, self._texts, self._marks, self._heads = [], [], [], [], []
         bad = v is not None and v.kind in (KIND_OUTAGE, KIND_DEGRADED)
         cut = v.cut_ttl if v is not None else None
-        rows = arrange(snap.rows, snap.ts, self.expanded)
+        rows = arrange(snap.rows, snap.ts, self.expanded, self.hide_stale)
         trunk = snap.trunk
         hops = [h for h in snap.hops if h.ttl >= 1]
         single = not rows or not trunk

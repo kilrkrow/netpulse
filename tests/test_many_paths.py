@@ -16,7 +16,7 @@ from core.rc.model import (KIND_DEGRADED, KIND_HEALTHY, KIND_OUTAGE, SEG_DISH, S
                            PathSnapshot, Sample)
 from core.rc.multipath import MAX_ROWS, MAX_TRACED, PathSet, find_handoff, shared_prefix
 from core.rc.names import clean_host, program_title
-from core.rc.progwatch import MAX_CLOSED, MAX_SERVERS, ProgramWatcher, server_label
+from core.rc.progwatch import MAX_CLOSED, MAX_SERVERS, Limits, ProgramWatcher, server_label
 from core.rc.rowgroups import FOLD_S, ago, arrange
 from core.rc.settings import SettingsStore
 from core.rc.sim import SIM_GAME, resolve_scenario
@@ -360,6 +360,36 @@ def test_closed_rows_give_way_but_pinned_and_traced_ones_stay():
     assert {"203.0.113.1", "203.0.113.2"} <= left and "203.0.113.3" not in left
     assert len(left) <= MAX_CLOSED + 4 and ps.traced_count() == 1, "a closed trace does not use up a place"
     assert ps.show_hops(w.row_id("Game.exe", "203.0.113.40")) != ""
+
+
+def test_stale_rows_are_removed_when_the_user_wants_that():
+    ps, src, w = watched([f"203.0.113.{i}" for i in range(1, 5)])
+    w.limits_fn = lambda: Limits(tcp_s=30, remove_s=120)
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    ps.show_hops(w.row_id("Game.exe", "203.0.113.2"))
+    src.now = tcp("203.0.113.4")
+    later(ps, w, 28)
+    assert not any(s.closed_ts for s in ps.specs())
+    later(ps, w, 80)
+    assert len(ps.specs()) == 4
+    later(ps, w, 20)
+    assert {s.host[-1] for s in ps.specs()} == {"1", "2", "4"}, "pinned and traced rows stay"
+    src.now = tcp("203.0.113.3", "203.0.113.4")
+    w.run_once()
+    assert ps.spec(w.row_id("Game.exe", "203.0.113.3")).closed_ts is None, "removed, not banned"
+
+
+def test_hiding_stale_rows():
+    ps, src, w = watched([f"203.0.113.{i}" for i in range(1, 4)])
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), True)
+    src.now = tcp("203.0.113.3")
+    later(ps, w, 20)
+    lines = arrange(ps.views(MAIN), ps.clock.t + FOLD_S, hide=True)
+    assert [x.row.host[-1] for x in lines if x.kind == "row"][1:] == ["1", "3"] and lines[1].note.endswith("(hidden)")
+    ps.set_keep(w.row_id("Game.exe", "203.0.113.1"), False)
+    src.now = []
+    later(ps, w, 20)
+    assert len(arrange(ps.views(MAIN), ps.clock.t, hide=True)) == 1, "nothing left to head"
 
 
 def test_old_closed_rows_fold_into_one_line():

@@ -253,6 +253,8 @@ comic is inspiration for tone only; all art is original.
   the program exits all its rows close at once and the heading says so. A TCP connection counts as closed 10 seconds after it
   ended, UDP after 60 seconds of silence, or 180 while the program still holds the port. Each time a row comes back after
   going quiet its limit doubles (10 minutes at most), so it does not flicker. Without the UDP helper only the port decides.
+  The limits are settings. "Hide stale traffic" only hides closed rows; "Automatically remove stale traffic" (off at first)
+  deletes them with their history. Neither touches pinned rows or rows whose hops the user asked for.
 - **UDP**: a small separate helper (`core/rc/udptrace.py`) listens to the Windows kernel's network events as administrator,
   after the normal Windows prompt, once per run of NetPulse. NetPulse itself never runs elevated. The helper reads process
   id, address and ports, never contents, and ends with NetPulse.

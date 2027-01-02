@@ -51,8 +51,13 @@ def not_running(program: str) -> str:
     return f"{program_title(program)} isn't running"
 
 
+def stale(row: RowView) -> bool:
+    """Closed, and the user did not ask to keep it in view by pinning it or showing its hops."""
+    return row.closed and not row.keep and not (row.traced and not row.auto_traced)
+
+
 def foldable(row: RowView, now: float) -> bool:
-    return row.closed and now - row.closed_ts > FOLD_S and not row.keep and not (row.traced and not row.auto_traced)
+    return stale(row) and now - row.closed_ts > FOLD_S
 
 
 def short_name(row: RowView, grouped: bool) -> str:
@@ -63,9 +68,9 @@ def _rank(row: RowView) -> tuple:
     return row.id != ROW_MAIN, not row.traced, row.origin == ORIGIN_DNS
 
 
-def arrange(rows: List[RowView], now: float, opened: Collection[str] = ()) -> List[Line]:
+def arrange(rows: List[RowView], now: float, opened: Collection[str] = (), hide: bool = False) -> List[Line]:
     """What to show from top to bottom: single rows, then the programs with a heading (nothing else may follow under a
-    heading it does not belong to). A row keeps its place in its group when it closes."""
+    heading it does not belong to). A row keeps its place in its group when it closes. `hide` leaves stale rows out."""
     blocks: Dict[str, List[RowView]] = {}
     for r in rows:
         blocks.setdefault("p:" + program_key(r.program) if r.program else r.id, []).append(r)
@@ -78,14 +83,19 @@ def arrange(rows: List[RowView], now: float, opened: Collection[str] = ()) -> Li
         block = sorted(block, key=_rank)
         program = block[0].program
         old = [r for r in block if foldable(r, now)]
-        shown = [r for r in block if r not in old]
+        shown = [r for r in block if r not in old and not (hide and stale(r))]
         head = headed(block)
+        if hide:
+            old = []
+            if not shown:
+                continue
         if head:
             n, c = sum(1 for r in block if not r.closed), sum(1 for r in block if r.closed)
             if all(r.exited for r in block):
                 out.append(Line(GROUP, text=not_running(program)))
             else:
-                out.append(Line(GROUP, text=program_title(program), note=f"{n} open" + (f", {c} closed" if c else "")))
+                out.append(Line(GROUP, text=program_title(program), note=f"{n} open" + (f", {c} closed" if c else "")
+                                + (" (hidden)" if len(shown) < len(block) and hide else "")))
         out += [Line(ROW, row=r, grouped=head) for r in shown]
         if old:
             key = fold_key(program)

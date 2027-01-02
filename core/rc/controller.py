@@ -14,7 +14,7 @@ from core.rc.model import (ORIGIN_DNS, ORIGIN_USER, SEG_DISH, PathSnapshot, RowV
 from core.rc.multipath import PathSet, find_handoff, trunk_length
 from core.rc.names import resolve, reverse_dns, system_dns_servers
 from core.rc.outages import OutageStore, OutageTracker, build_report
-from core.rc.progwatch import ProgramWatcher
+from core.rc.progwatch import Limits, ProgramWatcher
 from core.rc.probe import ProbeConfig, ProbeEngine, Prober
 from core.rc.settings import SettingsStore
 from core.rc.verdict import VerdictEngine
@@ -51,7 +51,8 @@ class RcController:
         self.paths = PathSet(prober, clock, interval_fn=self._row_interval,
                              timeout_fn=lambda: self.settings.value.ping_timeout_ms,
                              resolve_fn=resolve_fn or resolve, engine_factory=self._row_engine)
-        self.programs = ProgramWatcher(self.paths, clock=clock, name_fn=self.reverse_name, on_change=self.save_programs)
+        self.programs = ProgramWatcher(self.paths, clock=clock, name_fn=self.reverse_name, on_change=self.save_programs,
+                                       limits_fn=self._stale_limits)
         self.verdicts = VerdictEngine()
         self.store = OutageStore(db)
         self.tracker = OutageTracker(self.store, on_change=on_outages_changed)
@@ -155,6 +156,10 @@ class RcController:
     def save_programs(self) -> None:
         self.settings.value.programs = self.programs.to_settings()
         self.settings.save()
+
+    def _stale_limits(self) -> Limits:
+        s = self.settings.value
+        return Limits(s.stale_tcp_s, s.stale_udp_s, s.stale_udp_open_s, s.stale_remove_min * 60.0 if s.stale_remove else None)
 
     def reverse_name(self, ip: str) -> str:
         """Host name of an address. Asks the DNS server, so only after the user allowed lookups."""

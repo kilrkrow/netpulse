@@ -292,3 +292,31 @@ def test_closed_connections_fold_and_open_in_both_views(app, tmp_path, monkeypat
         assert page.detail.cells["LAST"].grab() and "closed its connection" in page.detail.note.text()
         page.set_view("simple")
         page.simple.grab()
+
+
+def test_hide_stale_traffic_and_remove_it_automatically(app, tmp_path, monkeypatch):
+    from ui.rc.settings_dialog import SettingsDialog
+    with running(tmp_path, monkeypatch, "app-closes", keep=True) as (rt, win, page):
+        box, ctl = page.verdict.stale, rt.ctl
+        assert box.isVisible() and box.text() == "Hide stale traffic (6)"
+        page.select(next(t.key for t in page.path.tiles if t.kind == "head" and t.row.closed))
+        box.click()
+        assert not any(t.kind == "fold" or (t.row and t.row.closed) for t in page.path.tiles)
+        assert not page._snap.row(page.path.selected_key().split("|")[1]).closed
+        page.set_view("compact")
+        assert not any(ln[6] in ("CLOSED", "NOT RUNNING") for ln in page.compact.lines)
+        page.set_view("simple")
+        assert not box.isVisible() and not any(p.row and p.row.closed for p in page.simple.canvas.places)
+        page.set_view("technical")
+        d = SettingsDialog(rt.settings, programs=ctl.programs)
+        assert not d.stale_remove.isChecked() and not d.stale_remove_min.isEnabled()
+        d.stale_remove.click()
+        d.stale_remove_min.setValue(1)
+        d.stale_tcp_s.setValue(20)
+        d._save()
+        ctl.programs.run_once()
+        page.redraw()
+        assert box.text() == "Hide stale traffic" and box.isVisible()
+        assert not any(s.closed_ts for s in ctl.paths.specs())
+    again = SettingsStore(rt.settings.path).value
+    assert again.hide_stale and again.stale_remove and (again.stale_remove_min, again.stale_tcp_s) == (1, 20)

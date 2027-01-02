@@ -101,6 +101,7 @@ class CompactView(QScrollArea):
         self.lines: List[tuple] = []             # key, name, address, mode, model, hop, state text, colour
         self.ticked: Set[str] = {row_key(ROW_MAIN)}
         self.opened: Set[str] = set()
+        self.hide_stale = False
         self.current = ""
         self._snap: Optional[PathSnapshot] = None
         self._interval = 1.0
@@ -159,7 +160,7 @@ class CompactView(QScrollArea):
                 n = snap.trunk
                 self.lines.append((trunk_key(), "Shared trunk", f"hops 1 to {n}" if n > 1 else "hop 1",
                                    "Shared by all traced", m, m.hop, text, col))
-        for ln in arrange(snap.rows, snap.ts, self.opened):
+        for ln in arrange(snap.rows, snap.ts, self.opened, self.hide_stale):
             r = ln.row
             if ln.kind == GROUP:
                 self.lines.append((f"{GROUP}|{ln.text}", ln.text, ln.note, "", None, None, "", theme.CYAN))

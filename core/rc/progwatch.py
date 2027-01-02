@@ -23,11 +23,19 @@ from core.rc.names import program_title
 POLL_S = 2.0
 MAX_SERVERS = 12            # rows in use per program: a browser talks to dozens
 MAX_CLOSED = 20             # closed rows per program; the oldest give way
-# how long without a sign of life before a connection counts as closed
+# how long without a sign of life before a connection counts as closed (the user can change the first three)
 TCP_GRACE_S = 10.0          # many programs close a connection and open the next one right away
 UDP_QUIET_S = 60.0          # its UDP port is closed too
 UDP_QUIET_OPEN_S = 180.0    # the program still holds the port, so this may only be a quiet spell
 MAX_QUIET_S = 600.0         # each time a closed row comes back its limit doubles, up to this, so it does not flicker
+
+
+@dataclass
+class Limits:
+    tcp_s: float = TCP_GRACE_S
+    udp_s: float = UDP_QUIET_S
+    udp_open_s: float = UDP_QUIET_OPEN_S
+    remove_s: Optional[float] = None      # closed rows are removed after this long; None = they are kept
 
 
 @dataclass
@@ -49,12 +57,14 @@ def server_label(name: str) -> str:
 
 class ProgramWatcher:
     def __init__(self, paths, source: Optional[ConnSource] = None, clock: Callable[[], float] = time.time,
-                 name_fn: Callable[[str], str] = lambda ip: "", on_change: Optional[Callable[[], None]] = None):
+                 name_fn: Callable[[str], str] = lambda ip: "", on_change: Optional[Callable[[], None]] = None,
+                 limits_fn: Callable[[], Limits] = Limits):
         self.paths = paths
         self.source = source or ConnSource()
         self.clock = clock
         self.name_fn = name_fn
         self.on_change = on_change
+        self.limits_fn = limits_fn
         self._watches: Dict[str, Watch] = {}
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -169,13 +179,14 @@ class ProgramWatcher:
         """How long this server may go without a sign of life before its row counts as closed."""
         last = w.last.get(ip)
         udp = [c.local_port for c in last.conns if c.proto == "UDP"] if last else []
-        limit = TCP_GRACE_S
+        opt = self.limits_fn()
+        limit = opt.tcp_s
         if udp:
             held = any(p in st.udp_ports for p in udp)
             if not st.hears_udp:             # the helper is off: only the port can tell
-                return math.inf if held else TCP_GRACE_S
-            limit = UDP_QUIET_OPEN_S if held else UDP_QUIET_S
-        return min(MAX_QUIET_S, limit * 2 ** min(10, w.back.get(ip, 0)))
+                return math.inf if held else opt.tcp_s
+            limit = max(opt.udp_s, opt.udp_open_s) if held else opt.udp_s
+        return min(max(MAX_QUIET_S, limit), limit * 2 ** min(10, w.back.get(ip, 0)))
 
     def run_once(self) -> None:
         with self._lock:
@@ -201,7 +212,7 @@ class ProgramWatcher:
         for ip, ts in list(w.seen.items()):
             spec = mine.get(ip)
             if spec is None:
-                if now - ts > MAX_QUIET_S:
+                if w.keep and now - ts > MAX_QUIET_S:    # without "keep" these are the only servers that may return
                     for d in (w.seen, w.last, w.back):
                         d.pop(ip, None)
             elif spec.closed_ts is None and (not st.running or now - ts > self._quiet_limit(w, ip, st)):
@@ -210,8 +221,10 @@ class ProgramWatcher:
             spec.exited = not st.running
         old = sorted((s for s in mine.values() if s.closed_ts is not None and not s.keep and not s.traced),
                      key=lambda s: -s.closed_ts)
-        for spec in old[MAX_CLOSED:]:
-            self.paths.remove(spec.id)
+        remove_s = self.limits_fn().remove_s
+        for i, spec in enumerate(old):
+            if i >= MAX_CLOSED or (remove_s is not None and now - spec.closed_ts > remove_s):
+                self.paths.remove(spec.id)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():

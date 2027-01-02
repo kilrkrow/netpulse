@@ -21,8 +21,8 @@ from ui.rc import city_view, compact_view, path_view, theme, widgets         # n
 from ui.rc.runtime import RcRuntime, resource_path             # noqa: E402
 
 DEFAULT = ["game-loss", "game-loss:compact", "game-loss:compact:small", "starlink-drop:compact:small",
-           "game-loss:simple", "starlink-drop", "app-closes", "app-closes:compact:small", "app-closes:simple",
-           "history:outages"]
+           "game-loss:simple", "starlink-drop", "starlink-drop:technical:small", "app-closes", "app-closes:compact:small",
+           "app-closes:simple", "history:outages"]
 
 
 def wait(ms):

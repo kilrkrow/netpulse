@@ -19,6 +19,7 @@ from core.rc.model import (ORIGIN_MAIN, ROW_MAIN, SEG_DISH, SEG_GATEWAY, SEG_INT
                            compute_stats)
 from core.rc.names import clean_host, program_title
 from core.rc.outages import fmt_duration, fmt_time, segment_label
+from core.rc.rowgroups import stale
 from core.rc.simple_text import simple_verdict
 from core.rc.tracetext import format_trace, trace_from_row
 from core.rc.verdict import STATE_MEASURING, STATE_SILENT
@@ -81,6 +82,7 @@ class PathPage(QWidget):
         self.verdict.add_requested.connect(self.add)
         self.verdict.lookup_requested.connect(self.look_up)
         self.verdict.view_changed.connect(self.set_view)
+        self.verdict.stale_toggled.connect(self._hide_stale)
         self.verdict.set_recent(self.settings.value.recent)
         for w in (self.path, self.compact, self.simple):
             w.selected.connect(self.select)
@@ -129,6 +131,9 @@ class PathPage(QWidget):
         self.verdict.show_verdict(v, snap.ts, simple_verdict(v, snap) if self.view == "simple" else None)
         self.path.badges = self._badges(snap)
         self.path.show_ports = self.settings.value.show_ports
+        hide = self.settings.value.hide_stale
+        self.path.hide_stale = self.compact.hide_stale = self.simple.canvas.hide_stale = hide
+        self.verdict.set_stale(hide or any(r.program for r in snap.rows), hide, sum(1 for r in snap.rows if stale(r)))
         self.path.update_data(snap, v, interval)       # also decides what is selected until the user picks something
         key = self.path.selected_key()
         if self.view == "compact":
@@ -297,6 +302,15 @@ class PathPage(QWidget):
 
     def _set_label(self, hop: HopView, seg: Optional[str]) -> None:
         self.settings.set_override(f"ip:{hop.ip}" if hop.ip else f"ttl:{hop.ttl}", seg or "")
+
+    def _hide_stale(self, on: bool) -> None:
+        self.settings.value.hide_stale = on
+        self.settings.save()
+        row = self._snap.row(self.path.selected_key().split("|")[1]) if self._snap and "|" in self.path.selected_key() else None
+        if on and row is not None and stale(row):       # do not keep describing something that is out of sight
+            self.path.select("", picked=False)
+            self.path.follow_verdict()
+        self._paint()
 
     def _toggle_fold(self, key: str) -> None:
         self.path.toggle_fold(key)

@@ -161,6 +161,7 @@ class CityCanvas(QWidget):
         self._verdict: Optional[Verdict] = None
         self.places: List[Place] = []
         self.extra = 0
+        self.hide_stale = False
         self.selected = ""
         self._sig = None
         self._back: Optional[QPixmap] = None
@@ -244,7 +245,7 @@ class CityCanvas(QWidget):
         if nk or not bridge:
             sub = f"{who} hands you over" if who and ns == CLEAR else word[ns]
             add(nk or trunk_key(), "On-ramp" if bridge else "Way to the freeway", sub, STATE_COLOR[ns], P(655, -70, 40), 164, -30)
-        rows = [ln.row for ln in arrange(snap.rows, snap.ts) if ln.kind == ROW]
+        rows = [ln.row for ln in arrange(snap.rows, snap.ts, hide=self.hide_stale) if ln.kind == ROW]
         rows.sort(key=lambda r: r.closed)       # when there is no room for all, the closed ones are left out first
         dns = [r for r in rows if r.origin == ORIGIN_DNS][:1]
         rest = [r for r in rows if r not in dns]
