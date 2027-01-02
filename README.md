@@ -83,6 +83,8 @@ build.bat
 
 Wraps PyInstaller with `NetPulse.spec` and writes `%TEMP%\NetPulse-dist\NetPulse\NetPulse.exe`.
 
+It also fills `release\`: the app folder, a portable zip and, when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, `NetPulse-<version>-setup.exe`. The installer is per user, needs no administrator permission, upgrades an existing copy in `%LOCALAPPDATA%\Programs\NetPulse` and keeps your settings and history.
+
 ## Tests
 
 ```bash
